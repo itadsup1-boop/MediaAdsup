@@ -25,6 +25,7 @@ DATA_DIR = os.path.join(APP_DIR, "data")
 TEMP_DIR = os.path.join(APP_DIR, "temp")
 SOURCES_PATH = os.path.join(DATA_DIR, "youtube_sources.json")
 HISTORY_PATH = os.path.join(DATA_DIR, "youtube_history.json")
+COOKIES_PATH = os.path.join(DATA_DIR, "youtube_cookies.txt")
 VN_TZ = timezone(timedelta(hours=7))
 
 VALID_DISTRIBUTION_MODES = {"round_robin", "broadcast", "auto_route"}
@@ -339,17 +340,62 @@ def load_youtube_history() -> list[dict[str, Any]]:
         return []
 
 
+def _ledger_has_youtube_video(
+    video_id: str,
+    target_channel: str = "",
+    *,
+    distribution_mode: str = "round_robin",
+    ledger_path: str | None = None,
+) -> bool:
+    """Cross-check unified `production_ledger.jsonl` so history cap (3000 rows) can never cause a duplicate."""
+    vid = str(video_id or "").strip()
+    if not vid:
+        return False
+    ch_lower = str(target_channel or "").strip().lstrip("@").lower()
+    from shared.infra.paths import resolve_data_file
+
+    resolved_ledger = ledger_path or str(
+        resolve_data_file("logs", "production_ledger.jsonl", project_root=PROJECT_ROOT)
+    )
+    if not os.path.exists(resolved_ledger):
+        return False
+    try:
+        with open(resolved_ledger, "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if vid not in line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                rvid = _extract_yt_id_from_url(obj.get("source_url"))
+                if rvid != vid:
+                    continue
+                if distribution_mode == "broadcast" and ch_lower:
+                    rch = str(obj.get("channel_id") or "").strip().lstrip("@").lower()
+                    if rch == ch_lower:
+                        return True
+                else:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def is_youtube_video_processed(
     video_id: str,
     target_channel: str = "",
     *,
     distribution_mode: str = "round_robin",
     history: list[dict[str, Any]] | None = None,
+    ledger_path: str | None = None,
 ) -> bool:
     """Check whether a YouTube Short has already been handled.
 
     - In `round_robin` mode: a video processed for ANY channel counts as done (prevents duplicate content across channels).
-    - In `broadcast` mode: checks the `(video_id, target_channel)` pair so each target channel receives its own render.
+    - In `broadcast` mode: checks the `(video_id, target_channel)` pair so each target channel receives its own render,
+      while strictly blocking any duplicate on the SAME target channel across both `youtube_history.json` and
+      `production_ledger.jsonl`.
     """
     vid = str(video_id or "").strip()
     if not vid:
@@ -369,6 +415,13 @@ def is_youtube_video_processed(
                 return True
         else:
             return True
+    if _ledger_has_youtube_video(
+        vid,
+        ch_lower,
+        distribution_mode=distribution_mode,
+        ledger_path=ledger_path,
+    ):
+        return True
     return False
 
 
@@ -416,7 +469,9 @@ def collect_processed_youtube_video_ids(
             done_channels_by_vid.setdefault(rvid, set()).add(rch)
 
     # Also cross-check unified production_ledger.jsonl for completed YouTube renders
-    resolved_ledger = ledger_path or os.path.join(PROJECT_ROOT, "data", "production_ledger.jsonl")
+    from shared.infra.paths import resolve_data_file
+
+    resolved_ledger = ledger_path or str(resolve_data_file("logs", "production_ledger.jsonl", project_root=PROJECT_ROOT))
     if os.path.exists(resolved_ledger):
         try:
             with open(resolved_ledger, "r", encoding="utf-8", errors="ignore") as fh:
@@ -530,6 +585,7 @@ def claim_youtube_processing_slot(
     use_global_counts: bool = True,
     pid: int | None = None,
     preferred_channel: str = "",
+    ledger_path: str | None = None,
 ) -> tuple[str, list[str], int]:
     """Atomically claim `(video_id, channels)` across parallel YouTube worker processes.
 
@@ -555,13 +611,29 @@ def claim_youtube_processing_slot(
 
         if distribution_mode == "broadcast":
             pending_chs: list[str] = []
+            rr_holder = active_videos.get(vid)
+            rr_holder_other = bool(rr_holder and int(rr_holder.get("pid") or 0) != worker_pid)
+            rr_holder_ch = str((rr_holder or {}).get("channel") or "").strip().lstrip("@").lower()
             for ch in clean_targets:
                 ch_lower = ch.lower()
-                if is_youtube_video_processed(vid, ch, distribution_mode="broadcast", history=history):
+                if is_youtube_video_processed(
+                    vid,
+                    ch,
+                    distribution_mode="broadcast",
+                    history=history,
+                    ledger_path=ledger_path,
+                ):
                     continue
                 lease_key = f"{vid}::{ch_lower}"
                 holder = active_videos.get(lease_key)
                 if holder and int(holder.get("pid") or 0) != worker_pid:
+                    continue
+                if rr_holder_other and (not rr_holder_ch or rr_holder_ch == ch_lower):
+                    continue
+                if any(
+                    str(e.get("video_id") or "").strip() == vid and int(e.get("pid") or 0) != worker_pid
+                    for e in active_channels.get(ch_lower, [])
+                ):
                     continue
                 pending_chs.append(ch)
             if not pending_chs:
@@ -587,10 +659,21 @@ def claim_youtube_processing_slot(
             return "claimed", ordered, cursor
 
         # round_robin / auto_route mode (1 video -> 1 channel)
-        if is_youtube_video_processed(vid, distribution_mode=distribution_mode, history=history):
+        if is_youtube_video_processed(
+            vid,
+            distribution_mode=distribution_mode,
+            history=history,
+            ledger_path=ledger_path,
+        ):
             return "duplicate", [], cursor
         holder = active_videos.get(vid)
         if holder and int(holder.get("pid") or 0) != worker_pid:
+            return "duplicate", [], cursor
+        bc_prefix = f"{vid}::"
+        if any(
+            k.startswith(bc_prefix) and int((v or {}).get("pid") or 0) != worker_pid
+            for k, v in active_videos.items()
+        ):
             return "duplicate", [], cursor
 
         preferred_clean = str(preferred_channel or "").strip().lstrip("@")
@@ -599,7 +682,10 @@ def claim_youtube_processing_slot(
             "",
         ) if preferred_clean else ""
 
-        if distribution_mode == "auto_route" and matched_preferred:
+        if distribution_mode == "auto_route":
+            if not matched_preferred:
+                # A02: Never fall back to blind round-robin when auto_route found no topic-eligible channel
+                return "off_topic", [], cursor
             chosen_ch = matched_preferred
             next_cursor = cursor
         else:
@@ -697,7 +783,11 @@ def resolve_available_channels_for_youtube(
         return all_channels
 
     try:
-        users_db = os.environ.get("HUB_USERS_DB_PATH") or os.path.join(PROJECT_ROOT, "data", "hub_users.json")
+        from shared.infra.paths import resolve_data_file
+
+        users_db = os.environ.get("HUB_USERS_DB_PATH") or str(
+            resolve_data_file("auth", "hub_users.json", project_root=PROJECT_ROOT)
+        )
         if not os.path.exists(users_db):
             return all_channels
         with open(users_db, "r", encoding="utf-8") as fh:
@@ -720,3 +810,236 @@ def resolve_available_channels_for_youtube(
         return filtered or owned
     except Exception:
         return all_channels
+
+
+_YOUTUBE_COOKIE_DOMAINS = ("youtube.com", "google.com", "googlevideo.com", "youtu.be")
+_YOUTUBE_AUTH_COOKIE_NAMES = {
+    "SAPISID",
+    "__Secure-3PAPISID",
+    "__Secure-1PAPISID",
+    "LOGIN_INFO",
+    "SID",
+    "HSID",
+    "SSID",
+    "__Secure-3PSID",
+    "__Secure-1PSID",
+}
+
+
+def _is_youtube_cookie_domain(domain: str) -> bool:
+    clean = str(domain or "").strip().lower().lstrip(".")
+    return any(clean == d or clean.endswith(f".{d}") for d in _YOUTUBE_COOKIE_DOMAINS)
+
+
+def resolve_youtube_cookies_file() -> str:
+    """Return path to an existing non-empty Netscape YouTube cookies file (env override or default)."""
+    env_path = str(os.getenv("YOUTUBE_COOKIES_FILE") or "").strip()
+    for candidate in (env_path, COOKIES_PATH):
+        if candidate and os.path.isfile(candidate) and os.path.getsize(candidate) > 32:
+            return candidate
+    return ""
+
+
+def _parse_netscape_cookie_lines(text: str) -> list[tuple[str, str, str, str, str, str, str]]:
+    rows: list[tuple[str, str, str, str, str, str, str]] = []
+    for raw_line in str(text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("#") and not line.startswith("#HttpOnly_"):
+            continue
+        http_only = line.startswith("#HttpOnly_")
+        body = line[len("#HttpOnly_") :] if http_only else line
+        parts = body.split("\t")
+        if len(parts) < 7:
+            continue
+        domain, flag, path, secure, expires, name, value = parts[:7]
+        if not domain or not name:
+            continue
+        if not _is_youtube_cookie_domain(domain):
+            continue
+        out_domain = f"#HttpOnly_{domain}" if http_only else domain
+        rows.append((out_domain, flag, path or "/", secure or "TRUE", expires or "0", name, value))
+    return rows
+
+
+def _convert_json_cookies_to_netscape(raw_list: list[Any]) -> list[tuple[str, str, str, str, str, str, str]]:
+    rows: list[tuple[str, str, str, str, str, str, str]] = []
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        domain = str(item.get("domain") or "").strip()
+        name = str(item.get("name") or "").strip()
+        value = str(item.get("value") or "")
+        if not domain or not name or not _is_youtube_cookie_domain(domain):
+            continue
+        include_sub = "TRUE" if domain.startswith(".") else "FALSE"
+        path = str(item.get("path") or "/").strip() or "/"
+        secure = "TRUE" if bool(item.get("secure", True)) else "FALSE"
+        raw_exp = item.get("expirationDate") if item.get("expirationDate") is not None else item.get("expires", 0)
+        try:
+            expires_int = max(0, int(float(raw_exp or 0)))
+        except (TypeError, ValueError):
+            expires_int = 0
+        rows.append((domain, include_sub, path, secure, str(expires_int), name, value))
+    return rows
+
+
+def save_youtube_cookies(raw_text: str, *, cookies_path: str | None = None) -> dict[str, Any]:
+    """Accept Cookie-Editor JSON array OR Netscape `cookies.txt` and persist Netscape file for yt-dlp."""
+    text = str(raw_text or "").strip()
+    if not text:
+        raise ValueError("Chưa nhập nội dung Cookie YouTube (dán JSON từ Cookie-Editor hoặc file cookies.txt).")
+
+    rows: list[tuple[str, str, str, str, str, str, str]] = []
+    source_format = "netscape"
+    if text.startswith("[") or text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"JSON Cookie không hợp lệ: {exc}") from exc
+        if isinstance(parsed, dict) and isinstance(parsed.get("cookies"), list):
+            parsed = parsed["cookies"]
+        if not isinstance(parsed, list):
+            raise ValueError("JSON Cookie phải là danh sách mảng [...] xuất từ Cookie-Editor.")
+        rows = _convert_json_cookies_to_netscape(parsed)
+        source_format = "json"
+    else:
+        rows = _parse_netscape_cookie_lines(text)
+        source_format = "netscape"
+
+    if not rows:
+        raise ValueError(
+            "Không tìm thấy cookie thuộc youtube.com / google.com hợp lệ. "
+            "Hãy mở youtube.com đã đăng nhập rồi xuất cookie bằng Cookie-Editor (JSON) hoặc Get cookies.txt LOCALLY."
+        )
+
+    cookie_names = {r[5] for r in rows}
+    has_auth = bool(cookie_names & _YOUTUBE_AUTH_COOKIE_NAMES)
+
+    target_path = cookies_path or COOKIES_PATH
+    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    lines = [
+        "# Netscape HTTP Cookie File",
+        "# Generated by Adsup Central Hub for yt-dlp",
+        "",
+        *("\t".join(row) for row in rows),
+        "",
+    ]
+    with _youtube_state_lock(target_path):
+        fd, tmp_path = tempfile.mkstemp(prefix=".yt_ck_", suffix=".tmp", dir=os.path.dirname(target_path))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines))
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, target_path)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+    return {
+        "has_cookies": True,
+        "cookie_count": len(rows),
+        "has_auth_cookie": has_auth,
+        "source_format": source_format,
+        "file_path": target_path,
+        "updated_at": datetime.now(VN_TZ).isoformat(),
+    }
+
+
+def get_youtube_cookies_status(*, cookies_path: str | None = None) -> dict[str, Any]:
+    """Inspect current YouTube cookies file status without exposing cookie values."""
+    target_path = cookies_path or resolve_youtube_cookies_file()
+    if not target_path or not os.path.isfile(target_path):
+        return {
+            "has_cookies": False,
+            "cookie_count": 0,
+            "has_auth_cookie": False,
+            "updated_at": None,
+            "file_path": cookies_path or COOKIES_PATH,
+        }
+    try:
+        with open(target_path, "r", encoding="utf-8", errors="ignore") as fh:
+            content = fh.read()
+        rows = _parse_netscape_cookie_lines(content)
+        cookie_names = {r[5] for r in rows}
+        mtime = datetime.fromtimestamp(os.path.getmtime(target_path), tz=timezone.utc).astimezone(VN_TZ).isoformat()
+        return {
+            "has_cookies": len(rows) > 0,
+            "cookie_count": len(rows),
+            "has_auth_cookie": bool(cookie_names & _YOUTUBE_AUTH_COOKIE_NAMES),
+            "updated_at": mtime,
+            "file_path": target_path,
+        }
+    except Exception:
+        return {
+            "has_cookies": False,
+            "cookie_count": 0,
+            "has_auth_cookie": False,
+            "updated_at": None,
+            "file_path": target_path,
+        }
+
+
+def delete_youtube_cookies(*, cookies_path: str | None = None) -> bool:
+    target_path = cookies_path or COOKIES_PATH
+    with _youtube_state_lock(target_path):
+        if os.path.isfile(target_path):
+            try:
+                os.remove(target_path)
+                return True
+            except OSError:
+                return False
+        return False
+
+
+def preview_youtube_routing_migration(
+    sources: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Read-only migration preview for YouTube sources still on round_robin / skip_topic_filter=True.
+
+    Never mutates production `youtube_sources.json`; returns exact recommended diffs for human sign-off.
+    """
+    records = list(sources) if sources is not None else load_youtube_sources()
+    recommendations: list[dict[str, Any]] = []
+    for src in records:
+        if not isinstance(src, dict):
+            continue
+        cur_mode = str(src.get("distribution_mode") or "round_robin").strip().lower()
+        cur_skip = bool(src.get("skip_topic_filter", True))
+        targets = list(src.get("target_channels") or [])
+        needs_change = (cur_mode != "auto_route") or cur_skip
+        recommendations.append(
+            {
+                "id": str(src.get("id") or ""),
+                "name": str(src.get("name") or ""),
+                "channel_url": str(src.get("channel_url") or ""),
+                "target_channels": targets,
+                "current": {
+                    "distribution_mode": cur_mode,
+                    "skip_topic_filter": cur_skip,
+                },
+                "recommended": {
+                    "distribution_mode": "auto_route",
+                    "skip_topic_filter": False,
+                },
+                "needs_change": needs_change,
+                "reason": (
+                    "Bật auto_route + tắt skip_topic_filter để chống phân phối bài lệch chủ đề sang kênh ngách."
+                    if needs_change
+                    else "Đã ở cấu hình phân luồng chủ đề an toàn."
+                ),
+            }
+        )
+    return {
+        "dry_run": True,
+        "total_sources": len(recommendations),
+        "sources_needing_change": sum(1 for r in recommendations if r["needs_change"]),
+        "recommendations": recommendations,
+    }

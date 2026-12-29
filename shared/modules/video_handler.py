@@ -15,6 +15,7 @@ from shared.services.tiktok_rapidapi import (
 )
 from shared.services.tiktok_clipssaver import (
     MAX_VIDEOS_PER_CHANNEL as CLIPSSAVER_MAX_VIDEOS,
+    MAX_SCAN_DEPTH,
     ClipSaverError,
     download_candidate as download_clipssaver_candidate,
     get_channel_video_candidates as get_clipssaver_candidates,
@@ -133,9 +134,10 @@ def _get_channel_video_candidates_legacy(channel_url, limit=5):
     return [item for item in candidates if item.get("url")]
 
 
-def get_channel_video_candidates(channel_url, limit=3):
+def get_channel_video_candidates(channel_url, limit=3, *, deep_scan=False):
     """Quét kênh nguồn qua ClipSaver; luồng yt-dlp/RapidAPI cũ đã tắt."""
-    safe_limit = max(1, min(int(limit or CLIPSSAVER_MAX_VIDEOS), CLIPSSAVER_MAX_VIDEOS))
+    cap = MAX_SCAN_DEPTH if deep_scan else CLIPSSAVER_MAX_VIDEOS
+    safe_limit = max(1, min(int(limit or CLIPSSAVER_MAX_VIDEOS), cap))
     print(f"🔍 ClipSaver đang quét kênh nguồn: {channel_url}")
     try:
         candidates = get_clipssaver_candidates(channel_url, safe_limit)

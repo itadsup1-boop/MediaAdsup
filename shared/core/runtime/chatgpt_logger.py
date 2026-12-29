@@ -25,9 +25,75 @@ from typing import Any, Mapping
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 CHATGPT_LOG_DIR = os.path.join(PROJECT_ROOT, "data", "chatgpt_logs")
+CHATGPT_SCREENSHOT_DIR = os.path.join(PROJECT_ROOT, "data", "logs")
 HISTORY_LOG_PATH = os.path.join(CHATGPT_LOG_DIR, "chatgpt_history.jsonl")
 
 _LOG_LOCK = threading.Lock()
+
+
+def is_chatgpt_log_persistence_enabled() -> bool:
+    """Mặc định TẮT lưu file log ChatGPT lâu dài để tránh phình ổ cứng."""
+    return str(os.getenv("SAVE_CHATGPT_LOGS", "0")).strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
+def is_chatgpt_debug_files_enabled() -> bool:
+    """Mặc định TẮT chụp ảnh lỗi / lưu reader_debug ChatGPT xuống đĩa."""
+    return str(os.getenv("SAVE_CHATGPT_DEBUG_FILES", "0")).strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
+def cleanup_chatgpt_temp_artifacts(
+    *,
+    log_dir: str | os.PathLike[str] | None = None,
+    screenshot_dir: str | os.PathLike[str] | None = None,
+    project_root: str | os.PathLike[str] | None = None,
+    force: bool = False,
+) -> dict[str, int]:
+    """Xóa các file log/debug/ảnh lỗi ChatGPT tạm sau khi hoàn thành xử lý video."""
+    if not force and is_chatgpt_log_persistence_enabled() and is_chatgpt_debug_files_enabled():
+        return {"deleted": 0, "bytes_freed": 0}
+
+    deleted = 0
+    bytes_freed = 0
+
+    def _unlink(path: Path) -> None:
+        nonlocal deleted, bytes_freed
+        try:
+            if not path.is_file():
+                return
+            size = path.stat().st_size
+            path.unlink(missing_ok=True)
+            deleted += 1
+            bytes_freed += size
+        except OSError:
+            pass
+
+    if force or not is_chatgpt_log_persistence_enabled():
+        logs_root = Path(log_dir or CHATGPT_LOG_DIR)
+        if logs_root.is_dir():
+            for entry in logs_root.iterdir():
+                name = entry.name
+                if (
+                    (name.startswith(("chatgpt_", "reader_debug_", "article_reader_debug_")) and name.endswith(".json"))
+                    or name == "chatgpt_history.jsonl"
+                    or name.startswith("chatgpt_history.jsonl.")
+                ):
+                    _unlink(entry)
+
+    if force or not is_chatgpt_debug_files_enabled():
+        shots_root = Path(screenshot_dir or CHATGPT_SCREENSHOT_DIR)
+        if shots_root.is_dir():
+            for entry in shots_root.iterdir():
+                name = entry.name
+                if name.startswith("chatgpt_") and name.endswith(".png"):
+                    _unlink(entry)
+        root_dir = Path(project_root or PROJECT_ROOT)
+        _unlink(root_dir / "chatgpt_error.png")
+
+    return {"deleted": deleted, "bytes_freed": bytes_freed}
 try:
     _HISTORY_MAX_BYTES = max(
         1024 * 1024,
@@ -221,11 +287,12 @@ def save_chatgpt_log(
     error_message: str | None = None,
 ) -> str:
     """
-    Lưu log tương tác ChatGPT vào:
-    1. Single JSON file: data/chatgpt_logs/chatgpt_{timestamp}_{clean_id}.json
-    2. Stream JSONL file: data/chatgpt_logs/chatgpt_history.jsonl
-    3. Trả về đường dẫn file log JSON đơn lẻ.
+    Lưu log tương tác ChatGPT (chỉ ghi đĩa khi bật env SAVE_CHATGPT_LOGS=1;
+    mặc định không lưu file log ra data/chatgpt_logs để tránh tốn ổ cứng).
     """
+    if not is_chatgpt_log_persistence_enabled():
+        return ""
+
     os.makedirs(CHATGPT_LOG_DIR, exist_ok=True)
 
     clean_id = _sanitize_id(id_tiktok)

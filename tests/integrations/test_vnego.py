@@ -66,7 +66,7 @@ class TestVneGoModule(unittest.TestCase):
                 "taichinh24444h",
             ),
             (
-                "Arsenal thắng kịch tính ở Premier League nhờ bàn thắng phút bù giờ",
+                "CLB Hà Nội thắng kịch tính ở V-League nhờ bàn thắng phút bù giờ",
                 "Thể thao",
                 "adsup_sport",
             ),
@@ -120,8 +120,8 @@ class TestVneGoModule(unittest.TestCase):
 
         dt360_cases = [
             (
-                "Diện mạo Shark Thủy khi hầu tòa sau 2 năm 8 tháng tạm giam",
-                "Thời sự",
+                "Người dân miền Trung chung tay hỗ trợ bữa cơm ấm cho học sinh vùng cao",
+                "Đời sống",
                 "Adsupnews",
             ),
             (
@@ -140,39 +140,64 @@ class TestVneGoModule(unittest.TestCase):
             self.assertFalse(res["should_skip"], msg=title)
             self.assertEqual(res["channel_id"], expected, msg=f"DT360 route failed: {title} -> {res}")
 
+        # P0 Domestic Life Scope: court/trial items MUST be rejected globally (never routed to Adsupnews)
+        blocked_court = route_vnego_video(
+            title="Diện mạo Shark Thủy khi hầu tòa sau 2 năm 8 tháng tạm giam",
+            category="Thời sự",
+            use_ai=False,
+        )
+        self.assertTrue(blocked_court["should_skip"])
+        self.assertEqual(blocked_court.get("decision"), "REJECT")
+
     def test_strict_tiktok_and_showbiz_routing_guards(self):
-        cases = [
-            # Shark Thủy & vụ án hầu tòa → BẮT BUỘC về Adsupnews (không được vào showbiz124h hay taichinh24444h)
+        # P0: Court/trial & foreign events MUST be rejected globally (never rerouted to Adsupnews)
+        blocked_cases = [
             (
                 "KHÔNG CÒN VẺ NGOÀI BẢNH BAO VÀ QUYỀN LỰC, SHARK THỦY XUẤT HIỆN TẠI TÒA SÁNG NAY #theanh28 #theanh28news",
                 "Sáng 1/12, TAND TP Hà Nội mở phiên sơ thẩm xét xử bị cáo Nguyễn Ngọc Thủy Shark Thủy với cáo buộc lừa đảo hơn 8.460 tỷ đồng.",
                 "https://www.tiktok.com/@theanh28entertainment",
-                "Adsupnews",
             ),
             (
                 "Shark Thủy ra tòa sau hai năm tám tháng tạm giam #adsupmedia #gbngr",
                 "Từng nổi tiếng trên truyền hình, Shark Thủy hầu tòa cùng 28 bị cáo và hơn 10.000 bị hại.",
                 "https://www.tiktok.com/@theanh28entertainment",
-                "Adsupnews",
             ),
-            # Giao thông / hạ tầng → Adsupnews (không vào showbiz124h hay gbn.car.24h)
+            (
+                "Những chú chó tỏa sáng trên thảm đỏ liên hoan phim ở Argentina",
+                "Hàng chục chú chó được chủ đưa đi sự kiện vui nhộn tại Argentina.",
+                "",
+            ),
+        ]
+        for caption, transcript, src_url in blocked_cases:
+            blocked_res = route_tiktok_video(
+                caption=caption,
+                transcript=transcript,
+                source_url=src_url,
+                default_channel="showbiz124h",
+                use_ai=False,
+            )
+            self.assertTrue(blocked_res["should_skip"], msg=caption)
+            self.assertEqual(blocked_res.get("decision"), "REJECT", msg=caption)
+
+        cases = [
+            # Giao thông / hạ tầng đời sống → Adsupnews (không vào showbiz124h hay gbn.car.24h)
             (
                 "CẦU MAI LĨNH MỚI DẦN HOÀN THIỆN, DỰ KIẾN THÔNG XE MỘT PHẦN VÀO THÁNG 12/2026 #theanh28news",
                 "Sau hơn một năm thi công, cầu Mai Lĩnh mới chuẩn bị thông xe giúp giảm ùn tắc giao thông cửa ngõ Hà Nội.",
                 "https://www.tiktok.com/@theanh28entertainment",
                 "Adsupnews",
             ),
-            # Động vật trên thảm đỏ → Adsupnews (không vào showbiz124h)
+            # Động vật trên thảm đỏ sự kiện trong nước → Adsupnews (không vào showbiz124h)
             (
-                "Những chú chó tỏa sáng trên thảm đỏ liên hoan phim ở Argentina",
-                "Hàng chục chú chó được chủ đưa đi sự kiện vui nhộn tại Argentina.",
+                "Những chú chó tỏa sáng trên thảm đỏ ngày hội thú cưng ở Đà Lạt",
+                "Hàng chục chú chó được chủ đưa đi sự kiện vui nhộn tại Đà Lạt cuối tuần.",
                 "",
                 "Adsupnews",
             ),
-            # Showbiz thật sự (ca sĩ / idol / diễn viên) → showbiz124h
+            # Showbiz Việt thật sự (ca sĩ / diễn viên Việt) → showbiz124h
             (
-                "TRỜI ƠI THƯƠNG QUÁ #theanh28 #28showbiz #HOSHI",
-                "Nam ca sĩ Hoshi thành viên nhóm nhạc Seventeen phải xuất ngũ trước hạn vì chấn thương.",
+                "HẬU TRƯỜNG PHIM VIỆT GÂY XÚC ĐỘNG #theanh28 #28showbiz",
+                "Ca sĩ Mỹ Tâm và dàn diễn viên Việt chia sẻ khoảnh khắc đáng nhớ sau cánh gà đêm nhạc tại Hà Nội.",
                 "https://www.tiktok.com/@theanh28.showbiz",
                 "showbiz124h",
             ),
@@ -265,6 +290,200 @@ class TestVneGoModule(unittest.TestCase):
             use_ai=False,
         )
         self.assertEqual(r_showbiz["channel_id"], "showbiz124h")
+
+    def test_vnego_seen_retry_failed_and_checker(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+
+        from apps.creator_vnego import config as vnego_cfg
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hist_path = os.path.join(tmpdir, "vnego_history.json")
+            with patch.object(vnego_cfg, "HISTORY_PATH", hist_path):
+                # 1st transient failure -> still eligible for 1 retry
+                vnego_cfg.record_vnego_history(
+                    {"vid": "v1", "aid": "a1", "url": "https://vnexpress.net/1.html", "status": "failed"}
+                )
+                self.assertFalse(vnego_cfg.is_vnego_seen("v1", "a1", "https://vnexpress.net/1.html"))
+                self.assertFalse(vnego_cfg.build_vnego_seen_checker()("v1", "a1", "https://vnexpress.net/1.html"))
+
+                # 2nd consecutive failure -> permanently seen (no infinite retry loop)
+                vnego_cfg.record_vnego_history(
+                    {"vid": "v1", "aid": "a1", "url": "https://vnexpress.net/1.html", "status": "failed"}
+                )
+                self.assertTrue(vnego_cfg.is_vnego_seen("v1", "a1", "https://vnexpress.net/1.html"))
+                self.assertTrue(vnego_cfg.build_vnego_seen_checker()("v1", "a1", "https://vnexpress.net/1.html"))
+
+                # Done row -> seen immediately
+                vnego_cfg.record_vnego_history(
+                    {"vid": "v2", "aid": "a2", "url": "https://vnexpress.net/2.html", "status": "done"}
+                )
+                self.assertTrue(vnego_cfg.is_vnego_seen("v2", "a2", "https://vnexpress.net/2.html"))
+
+    def test_crawlers_skip_seen_without_consuming_max_items_and_survive_vnego_step3_pause(self):
+        from datetime import datetime
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from apps.creator_vnego import dt360_crawler, tuoitre_crawler, vnego_crawler
+
+        now_iso = datetime.now(VN_TZ).isoformat()
+
+        # 1) DT360 skips seen items and still collects max_items=1 unseen item
+        fake_rows = [
+            {
+                "id": "101",
+                "title": "Bài đã làm",
+                "distributionDate": now_iso,
+                "localPath": "/dt360/a-101.htm",
+                "category": {"id": 1, "name": "Đời sống"},
+                "videoInNews": {"id": 901, "streamLocalPath": "/vod/a/playlist.m3u8", "durationInSeconds": 60},
+            },
+            {
+                "id": "102",
+                "title": "Bài mới chưa làm",
+                "distributionDate": now_iso,
+                "localPath": "/dt360/b-102.htm",
+                "category": {"id": 1, "name": "Đời sống"},
+                "videoInNews": {"id": 902, "streamLocalPath": "/vod/b/playlist.m3u8", "durationInSeconds": 65},
+            },
+        ]
+        fake_resp = SimpleNamespace(status_code=200, json=lambda: fake_rows)
+        with patch.object(dt360_crawler.requests, "get", return_value=fake_resp):
+            dt_res = dt360_crawler.crawl_dt360_feed(
+                only_today=False,
+                max_age_days=5,
+                max_items=1,
+                max_pages=1,
+                is_seen_fn=lambda vid, aid, _url: aid == "dt360_101",
+            )
+        self.assertEqual([x["aid"] for x in dt_res], ["dt360_102"])
+
+        # 2) Tuổi Trẻ skips seen items BEFORE fetching detail metadata
+        today_path = datetime.now(VN_TZ).strftime("%Y/%m/%d")
+        fake_html = f"""
+        <div class="box-category-item">
+          <a class="thumb-trailer" data-id="20001" data-trailer="tuoitre/1/{today_path}/old.mp4"
+             data-duration="00:01:00" href="/video/old-20001.htm" title="Bài cũ">Bài cũ</a>
+        </div>
+        <div class="box-category-item">
+          <a class="thumb-trailer" data-id="20002" data-trailer="tuoitre/1/{today_path}/new.mp4"
+             data-duration="00:01:10" href="/video/new-20002.htm" title="Bài mới">Bài mới</a>
+        </div>
+        """
+        detail_calls: list[str] = []
+
+        class _FakeSession:
+            def get(self, url, **_kwargs):
+                return SimpleNamespace(status_code=200, text=fake_html)
+
+        def _fake_detail(url, _session):
+            detail_calls.append(url)
+            return {"upload_date": now_iso, "duration": 70, "description": "Mô tả"}
+
+        with (
+            patch.object(tuoitre_crawler.requests, "Session", return_value=_FakeSession()),
+            patch.object(tuoitre_crawler, "_fetch_detail_meta", side_effect=_fake_detail),
+        ):
+            tt_res = tuoitre_crawler.crawl_tuoitre_video_feed(
+                only_today=False,
+                max_age_days=5,
+                max_items=1,
+                feeds=[("/video/moi-nhat.htm", "Mới nhất")],
+                enrich_detail=True,
+                is_seen_fn=lambda vid, aid, _url: vid == "ttv_20001",
+            )
+        self.assertEqual([x["vid"] for x in tt_res], ["ttv_20002"])
+        self.assertEqual(len(detail_calls), 1)
+
+        # 3) VNE-GO survives a 1-step pause at step=3 (new_in_step == 0) and collects cards at step=4
+        def _card(idx: int) -> dict:
+            return {
+                "vid": str(5000 + idx),
+                "aid": str(6000 + idx),
+                "category": "Đời sống",
+                "vcate": "1",
+                "duration": 60,
+                "ratio": "9:16",
+                "is_live": 0,
+                "title": f"Video đời sống {idx}",
+                "time_post": "2 giờ trước",
+                "author": "VNE",
+                "url": f"https://vnexpress.net/video-{idx}.html",
+                "thumb": "",
+            }
+
+        step_batches = [
+            [_card(0), _card(1), _card(2), _card(3)],  # step 0
+            [_card(4)],  # step 1
+            [_card(5)],  # step 2
+            [],  # step 3: VNE-GO Swiper pause (previously broke here!)
+            [_card(6)],  # step 4: must still be collected!
+            [_card(7)],  # step 5: must still be collected!
+        ]
+        eval_idx = {"i": 0}
+
+        class _FakePage:
+            keyboard = SimpleNamespace(press=lambda _k: None)
+            mouse = SimpleNamespace(wheel=lambda _x, _y: None)
+
+            def on(self, *_a, **_k):
+                pass
+
+            def goto(self, *_a, **_k):
+                pass
+
+            def wait_for_timeout(self, *_a, **_k):
+                pass
+
+            def evaluate(self, *_a, **_k):
+                idx = eval_idx["i"]
+                eval_idx["i"] += 1
+                # Return cumulative mounted cards up to idx
+                out = []
+                for b in step_batches[: idx + 1]:
+                    out.extend(b)
+                return out
+
+        class _FakeCtx:
+            def new_page(self):
+                return _FakePage()
+
+            def close(self):
+                pass
+
+        class _FakeBrowser:
+            def new_context(self, **_k):
+                return _FakeCtx()
+
+            def close(self):
+                pass
+
+        class _FakePW:
+            chromium = SimpleNamespace(launch=lambda **_k: _FakeBrowser())
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        import playwright.sync_api as pw_sync
+
+        with patch.object(pw_sync, "sync_playwright", return_value=_FakePW()):
+            vne_res = vnego_crawler.crawl_vnego_feeds(
+                categories=["discover"],
+                max_scrolls_per_feed=6,
+                only_today=False,
+                max_age_days=5,
+                max_items=20,
+                is_seen_fn=lambda vid, _aid, _url: vid == "5000",
+            )
+        got_vids = {x["vid"] for x in vne_res}
+        self.assertNotIn("5000", got_vids)  # skipped seen
+        self.assertIn("5006", got_vids)  # survived step 3 pause -> collected step 4!
+        self.assertIn("5007", got_vids)  # collected step 5!
 
 
 if __name__ == "__main__":

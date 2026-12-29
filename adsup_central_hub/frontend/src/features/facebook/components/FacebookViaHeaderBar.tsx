@@ -24,9 +24,9 @@ export function FacebookViaHeaderStatus({
   onToggleCookieBox,
 }: FacebookViaHeaderStatusProps) {
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+    <div className="fb-tools">
       <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(255,255,255,0.06)', borderRadius: '8px', padding: '4px 8px' }}>
-        <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>🤖 AI Engine:</span>
+        <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>Trợ lý AI</span>
         <button
           type="button"
           className={`tiktok-btn ${aiProvider === 'chatgpt' ? 'tiktok-btn--primary' : 'tiktok-btn--outline'}`}
@@ -41,14 +41,14 @@ export function FacebookViaHeaderStatus({
           style={{ padding: '3px 10px', fontSize: '12px', borderRadius: '6px' }}
           onClick={() => onSetAiProvider('gemini')}
         >
-          Gemini (Web)
+          Gemini
         </button>
       </div>
       <button className="tiktok-btn tiktok-btn--outline" onClick={onOpenGeminiChrome} title="Đăng nhập Gemini Web">
-        🌐 Gemini Web
+        Mở Gemini
       </button>
       <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: 'rgba(255,255,255,0.06)', borderRadius: '8px', padding: '4px 8px' }}>
-        <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>👤 Via Kênh:</span>
+        <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>Tài khoản</span>
         <select
           className="tiktok-select"
           style={{ padding: '3px 8px', fontSize: '12px', borderRadius: '6px', minWidth: '175px', height: '28px' }}
@@ -76,14 +76,14 @@ export function FacebookViaHeaderStatus({
             : 'Chưa đăng nhập Facebook'}
         </span>
         <button className="tiktok-btn tiktok-btn--outline" style={{ padding: '4px 10px', fontSize: '12px' }} onClick={onFacebookLogin}>
-          <LogIn size={14} aria-hidden="true" /> Mở Via
+          <LogIn size={14} aria-hidden="true" /> Đăng nhập
         </button>
         <button
           className="tiktok-btn tiktok-btn--outline"
           style={{ padding: '4px 10px', fontSize: '12px' }}
           onClick={onToggleCookieBox}
         >
-          🍪 Dán Cookie Via
+          Nhập cookie
         </button>
       </div>
     </div>

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from threading import Lock
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from adsup_central_hub.backend.core.auth_service import (
@@ -11,6 +12,7 @@ from adsup_central_hub.backend.core.auth_service import (
     assert_channel_access,
     get_request_user,
     is_admin_user,
+    require_admin_user,
 )
 from adsup_central_hub.backend.core.deps import (
     PERFORMANCE_DB_PATH,
@@ -119,18 +121,20 @@ def get_workflow_live_stats():
     active_playbooks = sum(1 for s in playbooks.values() if s.get("active_playbook") and s.get("enabled"))
     pending_playbooks = sum(1 for s in playbooks.values() if s.get("pending_playbook"))
 
+    from shared.infra.paths import resolve_data_file
+
     data_dir = os.path.join(PROJECT_ROOT, "data")
     story_vec_count = 0
     video_vec_count = 0
     try:
-        sf_path = os.path.join(data_dir, "story_fingerprints.json")
+        sf_path = str(resolve_data_file("state", "story_fingerprints.json", data_dir=data_dir))
         if os.path.exists(sf_path):
             with open(sf_path, "r", encoding="utf-8") as f:
                 story_vec_count = len(json.load(f) or [])
     except Exception:
         pass
     try:
-        vv_path = os.path.join(data_dir, "video_vectors.json")
+        vv_path = str(resolve_data_file("state", "video_vectors.json", data_dir=data_dir))
         if os.path.exists(vv_path):
             with open(vv_path, "r", encoding="utf-8") as f:
                 video_vec_count = len(json.load(f) or [])
@@ -201,3 +205,20 @@ def get_hermes_prompt_impact_stats(
         channel_change_ids=channel_change_ids,
         allowed_channels=allowed,
     )
+
+_check_lock = Lock()
+
+
+@router.post("/api/stats/production/check")
+def check_production(request: Request):
+    """Check today's Google receipts without running a pipeline."""
+    require_admin_user(request)
+    from datetime import datetime
+    from shared.services.production_check import VN, audit
+
+    if not _check_lock.acquire(blocking=False):
+        raise HTTPException(409, "Đang đối chiếu sản lượng.")
+    try:
+        return audit(datetime.now(VN).date())
+    finally:
+        _check_lock.release()

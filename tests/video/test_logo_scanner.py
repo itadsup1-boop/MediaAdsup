@@ -138,5 +138,39 @@ class TestScanAssetWatermark(unittest.TestCase):
         self.assertEqual(result.region, "bottom_right")
 
 
+
+class CornerLogoTests(unittest.TestCase):
+    def test_fixed_logo_against_moving_background(self):
+        import cv2
+        from shared.core.video.corner_logo import persistent_mark
+
+        frames = []
+        for i in range(9):
+            f = np.full((375, 384, 3), 15 + i * 12, np.uint8)
+            cv2.putText(f, "NEWS", (210, 72), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 3)
+            frames.append(f)
+        x, y, w, h = persistent_mark(frames)
+        self.assertLess(x, .82)
+        self.assertGreater(x + w, .89)
+        self.assertLess(y, .035)
+        self.assertGreater(y + h, .043)
+
+    def test_plain_corner_and_disable_do_nothing(self):
+        from shared.core.video.corner_logo import persistent_mark, blur_chain, locate_logo
+
+        self.assertIsNone(persistent_mark([np.zeros((119, 384, 3), np.uint8)] * 9))
+        self.assertIsNone(locate_logo("not-needed.mp4", [], False))
+        self.assertEqual(blur_chain("fps=30,", 2, None), "fps=30,")
+
+    def test_source_coordinates_and_filter(self):
+        from shared.core.video.corner_logo import source_box, blur_chain
+
+        box = source_box([.8, .05, .15, .1], 1920, 1080)
+        self.assertEqual(box[:3], (1536, 54, 288))
+        self.assertIn("overlay=1536:54", blur_chain("", 0, box))
+        with self.assertRaises(ValueError):
+            source_box([0, 0, .2, .1], 1080, 1920)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,5 @@
+import { useToolTab } from '../../components/ui/useToolTab';
 import { useEffect, useState } from 'react';
-import { useLocation } from 'react-router-dom';
 import { newsVideosApi } from '../../api/newsVideosApi';
 import {
   DEFAULT_CFG,
@@ -13,8 +13,7 @@ import {
 } from './types';
 
 export function useNewsVideosController() {
-  const location = useLocation();
-  const [activeTab, setActiveTab] = useState<'pipeline' | 'config' | 'history'>('pipeline');
+  const [activeTab, setActiveTab] = useToolTab(['pipeline','config','history'] as const);
   const [config, setConfig] = useState<VneGoConfig>(DEFAULT_CFG);
   const [allSources, setAllSources] = useState<NewsSourceOption[]>(DEFAULT_SOURCES);
   const [allCategories, setAllCategories] = useState<CategoryOption[]>([]);
@@ -28,13 +27,6 @@ export function useNewsVideosController() {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    const tab = new URLSearchParams(location.search).get('tab');
-    if (tab === 'config' || tab === 'history' || tab === 'pipeline') {
-      setActiveTab(tab);
-    }
-  }, [location.search]);
 
   const fetchConfig = async () => {
     try {

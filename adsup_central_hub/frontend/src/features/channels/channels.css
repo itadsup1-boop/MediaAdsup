@@ -709,3 +709,375 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* =========================================================================
+ * Per-Channel Hashtag Manager (.ht-*)
+ * ========================================================================= */
+.ht-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ht-header-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ht-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+
+.ht-notice svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.ht-notice code {
+  background: rgba(146, 64, 14, 0.1);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 0.82rem;
+}
+
+.ht-controls-card {
+  padding: 14px 16px;
+}
+
+.ht-toolbar-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) minmax(240px, 1.5fr) auto;
+  gap: 10px;
+  align-items: center;
+}
+
+.ht-toolbar {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(280px, 1.5fr);
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.ht-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  padding: 0 11px;
+  background: #ffffff;
+  color: #64748b;
+}
+
+.ht-search input {
+  border: none;
+  outline: none;
+  width: 100%;
+  padding: 9px 0;
+  font-size: 0.88rem;
+  background: transparent;
+  color: #0f172a;
+}
+
+.ht-bulk {
+  display: flex;
+  gap: 8px;
+}
+
+.ht-bulk input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  padding: 8px 12px;
+  font-size: 0.88rem;
+  color: #0f172a;
+}
+
+.ht-sample-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  font-size: 0.84rem;
+  color: #475569;
+  font-weight: 600;
+}
+
+.ht-sample-row input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 7px 11px;
+  font-size: 0.86rem;
+  color: #0f172a;
+  background: #f8fafc;
+}
+
+.ht-alert {
+  margin-top: 12px;
+  padding: 10px 13px;
+  border-radius: 9px;
+  font-size: 0.86rem;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ht-alert--error {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+}
+
+.ht-alert--ok {
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #047857;
+}
+
+.ht-empty {
+  text-align: center;
+  color: #64748b;
+  padding: 28px 16px;
+}
+
+.ht-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ht-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ht-card.is-dirty {
+  border-color: #60a5fa;
+  box-shadow: 0 2px 12px rgba(37, 99, 235, 0.1);
+}
+
+.ht-card.is-disabled {
+  background: #f8fafc;
+}
+
+.ht-card__top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.ht-channel-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 1rem;
+  color: #0f172a;
+}
+
+.ht-channel-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.ht-dirty-dot {
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.ht-saved-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.ht-meta {
+  display: block;
+  margin-top: 3px;
+  font-size: 0.8rem;
+  color: #64748b;
+}
+
+.ht-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px 4px 5px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #e2e8f0;
+  color: #475569;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.ht-switch__thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+}
+
+.ht-switch.is-on {
+  background: #2563eb;
+  border-color: #1d4ed8;
+  color: #ffffff;
+}
+
+.ht-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 36px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  align-items: center;
+}
+
+.ht-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px 4px 10px;
+  border-radius: 999px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.ht-chip button {
+  border: none;
+  background: transparent;
+  color: #1e40af;
+  cursor: pointer;
+  padding: 1px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 50%;
+}
+
+.ht-chip button:hover {
+  background: rgba(29, 78, 216, 0.14);
+}
+
+.ht-chips__empty {
+  font-size: 0.8rem;
+  color: #94a3b8;
+}
+
+.ht-add-row {
+  display: flex;
+  gap: 8px;
+}
+
+.ht-add-row input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 7px 11px;
+  font-size: 0.85rem;
+  color: #0f172a;
+}
+
+.ht-clear-btn {
+  padding-inline: 9px;
+  color: #b91c1c;
+}
+
+.ht-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  color: #334155;
+  cursor: pointer;
+}
+
+.ht-preview {
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.ht-preview__label {
+  display: block;
+  font-size: 0.72rem;
+  color: #94a3b8;
+  margin-bottom: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.ht-preview__text {
+  word-break: break-word;
+}
+
+.ht-card__footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid #f1f5f9;
+}
+
+.ht-updated {
+  font-size: 0.76rem;
+  color: #64748b;
+}
+
+@media (max-width: 960px) {
+  .ht-toolbar-row,
+  .ht-toolbar,
+  .ht-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ht-sample-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

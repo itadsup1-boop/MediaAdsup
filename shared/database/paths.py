@@ -6,6 +6,7 @@ keep working without modification.
 
 from shared.infra.paths import (
     AI_LEARNING_PLAYBOOKS_JSON,
+    AI_PROMPT_DIRECTIVES_JSON,
     AI_PROVIDER_CONFIG_JSON,
     ALL_MANAGED_STORAGE_KEYS,
     ANALYTICS_SNAPSHOTS_JSON,
@@ -15,10 +16,22 @@ from shared.infra.paths import (
     CHANNEL_EDITORIAL_PROFILES_JSON,
     CHANNEL_LEARNING_JSON,
     CHANNELS_ASSETS_DIR,
+    CHROME_PROFILE_AUDIT_LOG,
     CONFIG_DIR,
+    DATA_AUTH_DIR,
+    DATA_DB_DIR,
     DATA_DIR,
+    DATA_LEARNING_DIR,
+    DATA_LOGS_DIR,
+    DATA_STATE_DIR,
     FACEBOOK_DATA_DIR,
+    GEMINI_KEY_POOL_STATE_JSON,
+    HUB_AUTH_SECRET_FILE,
+    HUB_USERS_JSON,
+    IMAGE_HISTORY_JSON,
+    KNOWLEDGE_HARVEST_LAST_RUN_TXT,
     KNOWLEDGE_VAULT_DB,
+    MUSIC_HISTORY_JSON,
     PERFORMANCE_SQLITE_DB,
     PIPELINE_EVENTS_LOG,
     PRODUCTION_JOBS_DIR,
@@ -31,6 +44,7 @@ from shared.infra.paths import (
     SHARED_DATA_DIR,
     SHARED_LOGS_DIR,
     STORY_FINGERPRINTS_JSON,
+    TOPIC_CLASSIFICATION_CACHE_JSON,
     VIDEO_DECISION_LOG_DB,
     VIDEO_VECTORS_JSON,
     VNEGO_CONFIG_JSON,
@@ -39,6 +53,7 @@ from shared.infra.paths import (
     all_managed_storage_paths,
     channel_config_path,
     channel_state_path,
+    resolve_data_file,
 )
 
 __all__ = [

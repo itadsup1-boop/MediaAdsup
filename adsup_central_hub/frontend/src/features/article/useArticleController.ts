@@ -1,3 +1,4 @@
+import { useToolTab } from '../../components/ui/useToolTab';
 import { useEffect, useRef, useState } from 'react';
 import { articleApi } from '../../api/articleApi';
 import { channelsApi } from '../../api/channelsApi';
@@ -12,7 +13,7 @@ import {
 
 export function useArticleController() {
   const { isAdmin, user } = useAuth();
-  const [activeTab, setActiveTab] = useState<ArticleTabId>('pipeline');
+  const [activeTab, setActiveTab] = useToolTab<ArticleTabId>(['pipeline','import','chrome','history','visual','profile','assets',...(isAdmin?['prompt' as const]:[])], {content:'profile',display:'visual',sources:'pipeline'});
   const [isRunning, setIsRunning] = useState(false);
   const [logs, setLogs] = useState<string[]>(['[Hệ thống] Sẵn sàng khởi động Tool Tin Tức...']);
   const terminalRef = useRef<HTMLDivElement>(null);

@@ -36,20 +36,26 @@ PBKDF2_ITERATIONS = 260_000
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,31}$")
 
 _LOCK = threading.RLock()
+_SECRET_CACHE: tuple[str, int, bytes] | None = None
+_STORE_CACHE: tuple[str, int, int, dict[str, Any]] | None = None
 
 
 def _users_db_path() -> str:
     override = os.getenv("HUB_USERS_DB_PATH", "").strip()
     if override:
         return override
-    return os.path.join(PROJECT_ROOT, "data", "hub_users.json")
+    from shared.infra.paths import resolve_data_file
+
+    return str(resolve_data_file("auth", "hub_users.json", project_root=PROJECT_ROOT))
 
 
 def _auth_secret_path() -> str:
     override = os.getenv("HUB_AUTH_SECRET_PATH", "").strip()
     if override:
         return override
-    return os.path.join(PROJECT_ROOT, "data", ".hub_auth_secret")
+    from shared.infra.paths import resolve_data_file
+
+    return str(resolve_data_file("auth", ".hub_auth_secret", project_root=PROJECT_ROOT))
 
 
 def _default_admin_username() -> str:
@@ -90,6 +96,7 @@ def _chmod_0600(path: str) -> None:
 
 
 def _get_signing_secret() -> bytes:
+    global _SECRET_CACHE
     env_secret = os.getenv("AUTH_SECRET_KEY", "").strip()
     if env_secret:
         return env_secret.encode("utf-8")
@@ -98,10 +105,19 @@ def _get_signing_secret() -> bytes:
     with _LOCK:
         if os.path.isfile(secret_path):
             try:
+                st = os.stat(secret_path)
+                if (
+                    _SECRET_CACHE is not None
+                    and _SECRET_CACHE[0] == secret_path
+                    and _SECRET_CACHE[1] == st.st_mtime_ns
+                ):
+                    return _SECRET_CACHE[2]
                 with open(secret_path, "r", encoding="utf-8") as fh:
                     existing = fh.read().strip()
                 if len(existing) >= 32:
-                    return existing.encode("utf-8")
+                    secret_bytes = existing.encode("utf-8")
+                    _SECRET_CACHE = (secret_path, st.st_mtime_ns, secret_bytes)
+                    return secret_bytes
             except OSError:
                 pass
 
@@ -122,7 +138,12 @@ def _get_signing_secret() -> bytes:
                     os.remove(tmp_path)
                 except OSError:
                     pass
-        return generated.encode("utf-8")
+        secret_bytes = generated.encode("utf-8")
+        try:
+            _SECRET_CACHE = (secret_path, os.stat(secret_path).st_mtime_ns, secret_bytes)
+        except OSError:
+            _SECRET_CACHE = None
+        return secret_bytes
 
 
 def hash_password(password: str) -> str:
@@ -179,7 +200,25 @@ def _atomic_write_json(path: str, payload: dict[str, Any]) -> None:
 
 
 def _load_store_unlocked() -> dict[str, Any]:
+    global _STORE_CACHE
     db_path = _users_db_path()
+    if os.path.isfile(db_path):
+        try:
+            st = os.stat(db_path)
+            if (
+                _STORE_CACHE is not None
+                and _STORE_CACHE[0] == db_path
+                and _STORE_CACHE[1] == st.st_mtime_ns
+                and _STORE_CACHE[2] == st.st_size
+            ):
+                cached = _STORE_CACHE[3]
+                return {
+                    "users": {k: dict(v) for k, v in cached["users"].items()},
+                    "channel_owners": dict(cached["channel_owners"]),
+                }
+        except OSError:
+            pass
+
     data: dict[str, Any] = {"users": {}, "channel_owners": {}}
     dirty = False
 
@@ -227,11 +266,39 @@ def _load_store_unlocked() -> dict[str, Any]:
 
     if dirty:
         _atomic_write_json(db_path, data)
+    try:
+        st = os.stat(db_path)
+        _STORE_CACHE = (
+            db_path,
+            st.st_mtime_ns,
+            st.st_size,
+            {
+                "users": {k: dict(v) for k, v in data["users"].items()},
+                "channel_owners": dict(data["channel_owners"]),
+            },
+        )
+    except OSError:
+        _STORE_CACHE = None
     return data
 
 
 def _save_store_unlocked(data: dict[str, Any]) -> None:
-    _atomic_write_json(_users_db_path(), data)
+    global _STORE_CACHE
+    db_path = _users_db_path()
+    _atomic_write_json(db_path, data)
+    try:
+        st = os.stat(db_path)
+        _STORE_CACHE = (
+            db_path,
+            st.st_mtime_ns,
+            st.st_size,
+            {
+                "users": {k: dict(v) for k, v in data["users"].items()},
+                "channel_owners": dict(data["channel_owners"]),
+            },
+        )
+    except OSError:
+        _STORE_CACHE = None
 
 
 def ensure_auth_store() -> dict[str, Any]:

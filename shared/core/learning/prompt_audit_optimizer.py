@@ -287,8 +287,9 @@ class PromptDirectiveStore:
 
     def __init__(self, path: str | Path | None = None):
         if path is None:
-            root = Path(__file__).resolve().parents[3]
-            path = root / "data" / "ai_prompt_directives.json"
+            from shared.infra.paths import AI_PROMPT_DIRECTIVES_JSON
+
+            path = AI_PROMPT_DIRECTIVES_JSON
         self.path = Path(path)
 
     def _load(self) -> dict[str, Any]:

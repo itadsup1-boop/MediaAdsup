@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 import requests
 from bs4 import BeautifulSoup
@@ -25,15 +25,14 @@ TUOITRE_SITE_BASE = "https://tuoitre.vn"
 TUOITRE_CDN_BASE = "https://cdn2.tuoitre.vn"
 
 TUOITRE_VIDEO_FEEDS: list[tuple[str, str]] = [
+    ("/video.htm", "Trang chủ Video"),
     ("/video/moi-nhat.htm", "Mới nhất"),
     ("/video/tin-nong.htm", "Tin nóng"),
-    ("/video/30s-nong.htm", "30s nóng"),
-    ("/video/the-gioi.htm", "Thế giới"),
-    ("/video/the-thao.htm", "Thể thao"),
+    ("/video/doi-thuong.htm", "Đời thường"),
     ("/video/giai-tri.htm", "Giải trí"),
     ("/video/suc-khoe.htm", "Sức khỏe"),
+    ("/video/the-thao.htm", "Thể thao"),
     ("/video/cong-nghe.htm", "Công nghệ"),
-    ("/video/doi-thuong.htm", "Đời thường"),
 ]
 
 _HEADERS = {
@@ -203,6 +202,7 @@ def crawl_tuoitre_video_feed(
     max_items: int = 35,
     feeds: list[tuple[str, str]] | None = None,
     enrich_detail: bool = True,
+    is_seen_fn: Callable[[str, str, str], bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Crawl Tuổi Trẻ Video (`https://tuoitre.vn/video.htm`) with exact date, duration & MP4 extraction."""
     now_vn = datetime.now(VN_TZ)
@@ -247,7 +247,7 @@ def crawl_tuoitre_video_feed(
                 continue
 
             mp4_url = build_tuoitre_mp4_url(str(a.get("data-trailer") or ""))
-            if not mp4_url:
+            if not mp4_url and not (enrich_detail and a.get("data-vid")):
                 continue
 
             parent = a.find_parent(class_=re.compile(r"box-category-item|item"))
@@ -269,13 +269,16 @@ def crawl_tuoitre_video_feed(
                     continue
 
             full_url = href if href.startswith("http") else f"{TUOITRE_SITE_BASE}{href if href.startswith('/') else '/' + href}"
+            seen_ids.add(vid_raw)
+            if is_seen_fn and is_seen_fn(f"ttv_{vid_raw}", f"ttv_{vid_raw}", full_url):
+                continue
+
             thumb_url = str(a.get("data-thumb") or "").strip()
             if not thumb_url:
                 img = a.select_one("img")
                 if img:
                     thumb_url = str(img.get("data-src") or img.get("src") or "").strip()
 
-            seen_ids.add(vid_raw)
             candidates.append(
                 {
                     "vid_raw": vid_raw,

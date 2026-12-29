@@ -12,8 +12,10 @@ from typing import Any, Iterable, Mapping
 from shared.core.performance_analyzer import normalize_performance_record
 
 
+from shared.infra.paths import PERFORMANCE_SQLITE_DB
+
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DEFAULT_PERFORMANCE_DB = os.path.join(PROJECT_ROOT, "data", "performance.sqlite3")
+DEFAULT_PERFORMANCE_DB = str(PERFORMANCE_SQLITE_DB)
 SCHEMA_VERSION = 3
 
 NULLABLE_METRIC_COLUMNS = (

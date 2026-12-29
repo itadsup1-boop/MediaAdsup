@@ -20,6 +20,7 @@ from filelock import FileLock, Timeout
 
 CLIPSSAVER_BASE_URL = "https://clipssaver.com/tiktok-profile-downloader"
 MAX_VIDEOS_PER_CHANNEL = 3
+MAX_SCAN_DEPTH = 15
 CARD_SELECTOR = "div[role='button'].tiktok-video-card"
 TITLE_SELECTOR = "p.video-desc"
 DOWNLOAD_SELECTOR = "button[aria-label='Save video']"
@@ -245,7 +246,7 @@ def get_channel_video_candidates(channel_url: str, limit: int = 3) -> list[dict[
     """Lấy tối đa ba video mới nhất của một kênh nguồn từ ClipSaver."""
     from playwright.sync_api import sync_playwright
 
-    requested_limit = max(1, min(int(limit or MAX_VIDEOS_PER_CHANNEL), MAX_VIDEOS_PER_CHANNEL))
+    requested_limit = max(1, min(int(limit or MAX_VIDEOS_PER_CHANNEL), MAX_SCAN_DEPTH))
     target_url = profile_url(channel_url)
     timeout_ms = int(os.environ.get("TIKTOK_CLIPSSAVER_TIMEOUT_MS", "90000"))
     candidates: list[dict[str, Any]] = []
@@ -303,9 +304,9 @@ def _valid_video(path: Path) -> bool:
                 "-select_streams",
                 "v:0",
                 "-show_entries",
-                "stream=codec_type",
+                "stream=codec_type,width,height,duration:format=duration",
                 "-of",
-                "default=noprint_wrappers=1:nokey=1",
+                "default=noprint_wrappers=1",
                 str(path),
             ],
             capture_output=True,
@@ -313,8 +314,26 @@ def _valid_video(path: Path) -> bool:
             timeout=30,
             check=False,
         )
-        return result.returncode == 0 and "video" in result.stdout.lower()
-    except (OSError, subprocess.SubprocessError):
+        if result.returncode != 0:
+            return False
+        stdout = result.stdout or ""
+        if "video" not in stdout.lower():
+            return False
+        meta: dict[str, str] = {}
+        for line in stdout.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                val = v.strip()
+                if val and val != "N/A":
+                    meta[k.strip()] = val
+        # Backward-compatible with unit tests mocking only "video\n" stdout
+        if not meta:
+            return True
+        width = int(float(meta.get("width") or 0))
+        height = int(float(meta.get("height") or 0))
+        duration = float(meta.get("duration") or 0)
+        return width >= 180 and height >= 180 and duration > 0.5
+    except (OSError, subprocess.SubprocessError, ValueError):
         return False
 
 

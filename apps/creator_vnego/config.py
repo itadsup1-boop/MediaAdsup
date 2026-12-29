@@ -60,9 +60,19 @@ def get_all_target_channels() -> list[str]:
         project_root=PROJECT_ROOT,
     )
 
+DEFAULT_DOMESTIC_VNEGO_CATEGORIES: list[str] = [
+    "discover",
+    "doi-song",
+    "the-thao",
+    "giai-tri",
+    "cong-nghe",
+    "giai-thich",
+    "trong-nuoc",
+]
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "enabled_sources": [s["id"] for s in ALL_NEWS_SOURCES],
-    "enabled_categories": [c["slug"] for c in ALL_VNEGO_CATEGORIES],
+    "enabled_categories": list(DEFAULT_DOMESTIC_VNEGO_CATEGORIES),
     "enabled_channels": list(ALL_TARGET_CHANNELS),
     "edit_mode": "intro_frame_body_clean_ai_voice",  # intro_frame_body_clean_ai_voice | auto | full_ai_voiceover | hook_then_original
     "only_today": True,
@@ -104,9 +114,16 @@ def load_vnego_config() -> dict[str, Any]:
     valid_sources = {s["id"] for s in ALL_NEWS_SOURCES}
     srcs = [s for s in (cfg.get("enabled_sources") or []) if s in valid_sources]
     cfg["enabled_sources"] = srcs or [s["id"] for s in ALL_NEWS_SOURCES]
+    from shared.core.editorial.domestic_scope import evaluate_source_category_scope
+
     valid_slugs = {c["slug"] for c in ALL_VNEGO_CATEGORIES}
-    cats = [c for c in (cfg.get("enabled_categories") or []) if c in valid_slugs]
-    cfg["enabled_categories"] = cats or [c["slug"] for c in ALL_VNEGO_CATEGORIES]
+    cats = [
+        c
+        for c in (cfg.get("enabled_categories") or [])
+        if c in valid_slugs
+        and evaluate_source_category_scope(category=c, label=c, source_type="vnego").passed
+    ]
+    cfg["enabled_categories"] = cats or list(DEFAULT_DOMESTIC_VNEGO_CATEGORIES)
     all_channels = get_all_target_channels()
     chs = [c for c in (cfg.get("enabled_channels") or []) if c in all_channels]
     cfg["enabled_channels"] = chs or list(all_channels)
@@ -146,7 +163,49 @@ def load_vnego_history() -> list[dict[str, Any]]:
         return []
 
 
-def is_vnego_seen(vid: str, aid: str = "", url: str = "") -> bool:
+def build_vnego_seen_checker(*, max_failed_attempts: int = 2):
+    """Build an O(1) seen checker from a single snapshot of `vnego_history.json`."""
+    history = load_vnego_history()
+    seen_vids: set[str] = set()
+    seen_aids: set[str] = set()
+    seen_urls: set[str] = set()
+    for row in history:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("status") or "").strip().lower() == "failed":
+            attempts = int(row.get("failed_attempts") or 1)
+            if max_failed_attempts > 1 and attempts < max_failed_attempts:
+                continue
+        v = str(row.get("vid") or "").strip()
+        a = str(row.get("aid") or "").strip()
+        u = str(row.get("url") or "").strip()
+        if v:
+            seen_vids.add(v)
+        if a:
+            seen_aids.add(a)
+        if u:
+            seen_urls.add(u)
+
+    def _is_seen(vid: str, aid: str = "", url: str = "") -> bool:
+        vid_s = str(vid or "").strip()
+        aid_s = str(aid or "").strip()
+        url_s = str(url or "").strip()
+        return bool(
+            (vid_s and vid_s in seen_vids)
+            or (aid_s and aid_s in seen_aids)
+            or (url_s and url_s in seen_urls)
+        )
+
+    return _is_seen
+
+
+def is_vnego_seen(
+    vid: str,
+    aid: str = "",
+    url: str = "",
+    *,
+    max_failed_attempts: int = 2,
+) -> bool:
     history = load_vnego_history()
     vid_s = str(vid or "").strip()
     aid_s = str(aid or "").strip()
@@ -154,12 +213,19 @@ def is_vnego_seen(vid: str, aid: str = "", url: str = "") -> bool:
     for row in history:
         if not isinstance(row, dict):
             continue
-        if vid_s and str(row.get("vid") or "") == vid_s:
-            return True
-        if aid_s and str(row.get("aid") or "") == aid_s:
-            return True
-        if url_s and str(row.get("url") or "") == url_s:
-            return True
+        matched = (
+            (vid_s and str(row.get("vid") or "") == vid_s)
+            or (aid_s and str(row.get("aid") or "") == aid_s)
+            or (url_s and str(row.get("url") or "") == url_s)
+        )
+        if not matched:
+            continue
+        # Allow limited automatic retry for transient render/AI failures instead of permanent lock-out
+        if str(row.get("status") or "").strip().lower() == "failed":
+            attempts = int(row.get("failed_attempts") or 1)
+            if max_failed_attempts > 1 and attempts < max_failed_attempts:
+                return False
+        return True
     return False
 
 
@@ -170,12 +236,22 @@ def record_vnego_history(entry: dict[str, Any]) -> None:
     # Upsert by vid/aid so retries replace old failed rows cleanly
     vid_s = str(item.get("vid") or "").strip()
     aid_s = str(item.get("aid") or "").strip()
-    filtered = [
-        row for row in history
-        if not (
-            (vid_s and str(row.get("vid") or "") == vid_s)
-            or (aid_s and str(row.get("aid") or "") == aid_s)
+    prev_failed_attempts = 0
+    filtered = []
+    for row in history:
+        is_same = (
+            isinstance(row, dict)
+            and (
+                (vid_s and str(row.get("vid") or "") == vid_s)
+                or (aid_s and str(row.get("aid") or "") == aid_s)
+            )
         )
-    ]
+        if is_same:
+            if str(row.get("status") or "").strip().lower() == "failed":
+                prev_failed_attempts = max(prev_failed_attempts, int(row.get("failed_attempts") or 1))
+            continue
+        filtered.append(row)
+    if str(item.get("status") or "").strip().lower() == "failed":
+        item["failed_attempts"] = prev_failed_attempts + 1
     filtered.insert(0, item)
     _atomic_write_json(HISTORY_PATH, filtered[:1000])

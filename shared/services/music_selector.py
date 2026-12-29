@@ -23,7 +23,8 @@ from shared.core.rights_guard import guard_music_rights
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BGM_DIR = PROJECT_ROOT / "assets" / "bgm"
-DEFAULT_HISTORY_PATH = PROJECT_ROOT / "data" / "music_history.json"
+from shared.infra.paths import MUSIC_HISTORY_JSON
+DEFAULT_HISTORY_PATH = MUSIC_HISTORY_JSON
 
 VALID_MUSIC_MOODS = (
     "breaking_tension",

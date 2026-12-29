@@ -33,7 +33,17 @@ def fetch_and_rank_channel_candidates(
         return [], []
 
     new_videos_batch: list[dict] = []
-    for candidate in all_videos:
+    seen_titles, seen_urls = set(), set()
+    def candidates():
+        yield from all_videos
+        if len(new_videos_batch) < limit and all_videos and len(new_videos_batch) < len(all_videos):
+            ctx.logger.info("Quét sâu tối đa 15 ứng viên vì có bài trùng hoặc đang chờ Sheet.")
+            try:
+                yield from get_channel_video_candidates(src_url, limit=15, deep_scan=True)
+            except Exception as exc:
+                ctx.logger.warning(f"Quét sâu thất bại: {exc}")
+
+    for candidate in candidates():
         candidate_title_key = str(
             candidate.get("title_key")
             or title_dedupe_key(
@@ -43,6 +53,13 @@ def fetch_and_rank_channel_candidates(
         )
         if not candidate_title_key:
             ctx.logger.info("   ⏭️ Bỏ qua video không có tiêu đề.")
+            continue
+        url = candidate.get("url")
+        if candidate_title_key in seen_titles or (url and url in seen_urls):
+            continue
+        seen_titles.add(candidate_title_key)
+        seen_urls.add(url)
+        if url and url in state.get("crawled_videos", []):
             continue
         candidate["title_key"] = candidate_title_key
         if candidate.get("url") in pending_urls or candidate_title_key in pending_titles:
@@ -74,6 +91,26 @@ def run_pre_download_gates(ctx, candidate: dict, channel: dict, clean_tid: str):
     Returns ``(passed, rights_report)``.
     """
     vid_url = candidate["url"]
+    pre_caption = str(candidate.get("caption") or candidate.get("title") or "").strip()
+
+    # P0 Mandatory Domestic Life Scope Gate (Pre-Download) — runs even with manual_topic_approval / single-channel
+    from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
+    pre_scope = evaluate_domestic_life_scope(
+        channel_id=clean_tid,
+        title=pre_caption,
+        description=str(candidate.get("description") or ""),
+        url=vid_url,
+        source_type="tiktok",
+        stage="pre_download",
+    )
+    if pre_scope.decision == "REJECT":
+        from shared.core.quality_log import append_quality_event
+        append_quality_event("tiktok_matrix", clean_tid, 0, "scope_rejected", pre_scope.reason,
+                             item_id=vid_url, channel_id=clean_tid, source_type="tiktok")
+        ctx.logger.info(f"   ⛔ [P0 Phạm vi đời sống - Pre-Download] {pre_scope.reason}")
+        return False, None
+
     source_rank = candidate.get("source_rank", {})
     ctx.logger.info(
         f"   🧭 SourceRanker: {source_rank.get('total_score', 0)}/100 "
@@ -160,6 +197,33 @@ def download_dedup_and_transcribe(
         or f"Nguồn TikTok: {vid_url}"
     )
 
+    # P0 Mandatory Domestic Life Scope Gate (Post-Whisper / Pre-Render) — catches hidden OOS in spoken audio or OCR
+    from shared.core.editorial.domestic_scope import (
+        evaluate_domestic_life_scope,
+        extract_onscreen_text_from_video,
+    )
+
+    ocr_text_val = str(candidate.get("ocr_text") or "").strip()
+    unscanned_ocr = False
+    if not ocr_text_val and up_path and os.path.exists(up_path):
+        ocr_text_val, unscanned_ocr = extract_onscreen_text_from_video(up_path)
+    post_scope = evaluate_domestic_life_scope(
+        channel_id=clean_tid,
+        title=caption,
+        description=str(candidate.get("description") or ""),
+        transcript=whisper_transcript,
+        ocr_text=ocr_text_val,
+        url=vid_url,
+        source_type="tiktok",
+        stage="pre_render",
+        has_unscanned_onscreen_text=unscanned_ocr,
+    )
+    if not post_scope.passed:
+        ctx.logger.info(
+            f"   ⛔ [P0 Phạm vi đời sống - Pre-Render] {post_scope.decision}: {post_scope.reason}"
+        )
+        return {"status": "skip_handled", "scope_decision": post_scope.to_dict()}
+
     try:
         from shared.core.story_dedup import check_duplicate_story
 
@@ -227,7 +291,7 @@ def route_candidate_channel(
             "target_render_settings": target_render_settings,
             "target_voice_id": target_voice_id,
             "rerouted_bundle": rerouted_bundle,
-            "target_sheet_name": "facebook" if target_tid == "Adsupnews" else "tổng",
+            "target_sheet_name": "tổng",
         }
 
     try:
@@ -279,5 +343,5 @@ def route_candidate_channel(
         "target_render_settings": target_render_settings,
         "target_voice_id": target_voice_id,
         "rerouted_bundle": rerouted_bundle,
-        "target_sheet_name": "facebook" if target_tid == "Adsupnews" else "tổng",
+        "target_sheet_name": "tổng",
     }

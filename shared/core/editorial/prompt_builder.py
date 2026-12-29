@@ -22,12 +22,13 @@ TARGET_VIDEO_LENGTH = (
     "hook 10-16 từ và script_voice khoảng 140-150 từ."
 )
 
-NEWSROOM_SCRIPT_STANDARD = """QUY CHUẨN LỜI DẪN BẢN TIN — ƯU TIÊN CAO
-- Dẫn tin như biên tập viên hiện đại: đi thẳng vào sự kiện/xung đột/tác động, KHÔNG mô tả khung hình hay liệt kê mốc năm kiểu Wikipedia.
-- 100% tiếng Việt có dấu chuẩn, không viết tắt, không bịa dữ kiện. Nếu nguồn thiếu chất liệu để kể hay, đặt should_make_video=false.
+NEWSROOM_SCRIPT_STANDARD = """QUY CHUẨN LỜI DẪN BẢN TIN (B04) — ƯU TIÊN CAO
+- Dẫn tin như biên tập viên hiện đại: chốt rõ Ai/Ở đâu/Chuyện gì/Vì sao đáng xem ngay 2 giây đầu; KHÔNG nói mơ hồ kiểu "khoảnh khắc đáng chú ý", "diễn biến bất ngờ", "thu hút hàng trăm nghìn lượt xem", KHÔNG mô tả khung hình hay liệt kê mốc năm kiểu Wikipedia.
+- Phân biệt thời điểm xảy ra sự kiện với thời điểm đăng lại; tách sự thật đã kiểm chứng khỏi ý kiến/dự báo. Mỗi câu phải thêm một thông tin cụ thể để người xem nhớ được điều gì đó sau khi xem xong.
+- 100% tiếng Việt có dấu chuẩn, không viết tắt, không bịa dữ kiện. Nếu nguồn thiếu chất liệu để kể có giá trị, đặt should_make_video=false.
 - Mục tiêu chuẩn 50-55 giây (hook 10-16 từ + script_voice 140-150 từ), trừ khi mục CHẾ ĐỘ BIÊN TẬP ĐẶC BIỆT quy định độ dài khác.
 - Mọi visual_query và image_prompts phải là từ khóa ảnh báo chí thật (5-9 từ, nhân vật/vật thể/địa danh cụ thể, cấm từ trừu tượng/vector/3D).
-- Mạch lời: sự kiện đắt giá → bối cảnh gọn → bước ngoặt/bằng chứng → tác động trực diện → câu chốt có dư âm."""
+- Mạch lời: chi tiết đắt giá nhất + bằng chứng (0–2s) → nhân vật/địa điểm/bối cảnh (2–6s) → diễn biến & tác động cụ thể → câu chốt trả lời đúng lời hứa mở đầu."""
 try:
     from dotenv import load_dotenv
 
@@ -225,6 +226,7 @@ def get_content_profile(
     # Chính sách thời lượng chung có độ ưu tiên cao nhất để Supabase/profile
     # cũ không tiếp tục yêu cầu video 20-30 hoặc 45-60 giây.
     merged["video_length"] = TARGET_VIDEO_LENGTH
+    merged["_scope_channel_id"] = _clean_channel_id(channel_id)
     return merged
 
 
@@ -548,6 +550,7 @@ def build_channel_instruction(
     )
     return (
         "HỒ SƠ KÊNH BẮT BUỘC\n"
+        f"- Kênh đích: {_clean_channel_id(channel_id)}\n"
         f"- Loại nguồn: {source_type}\n"
         f"{format_content_profile(profile)}\n"
         f"- Tone được chọn cho ngữ cảnh: {contextual_tone}\n"
@@ -647,6 +650,12 @@ def build_prompt(
         )
 
     sections.append(NEWSROOM_SCRIPT_STANDARD)
+    sections.append(
+        "LẰN RANH ĐỎ AN TOÀN BẮT BUỘC\n"
+        "- CHÍNH TRỊ & NHÀ NƯỚC: TUYỆT ĐỐI KHÔNG nhắc đến, không ám chỉ, không gây hiểu lầm hay kích động tranh cãi liên quan tới chính trị, Đảng, Nhà nước, lãnh đạo, cơ quan công quyền.\n"
+        "- TIN BUỒN (tai nạn thương vong, tang lễ, mất mát, thiên tai chết người, bệnh hiểm nghèo): bắt buộc giữ giọng NGHIÊM TÚC, CHUẨN XÁC, TRANG TRỌNG và tôn trọng nạn nhân.\n"
+        "- Góc mở, nhịp kể và cách kéo tương tác ưu tiên bám theo BÀI HỌC HIỆU SUẤT & MẪU THẮNG/FLOP do Hermes tự học phía trên."
+    )
 
     tiktok_topic_gate_enabled = str(
         os.environ.get("TIKTOK_TOPIC_GATE", "off")
@@ -702,5 +711,12 @@ def build_prompt(
             "Chỉ trả JSON thuần, không bỏ hoặc đổi tên field:\n"
             + build_output_schema(source_type, assignment)
         )
+    sections.append(
+        "TIÊU ĐỀ MỞ ĐẦU (title_tiktok): Viết 8–16 từ, đủ hiểu khi tắt tiếng. "
+        "Nêu ngay chủ thể, hành động và chi tiết đáng chú ý có trong nguồn. "
+        "Nếu đặt câu hỏi, người xem phải hiểu tình huống trước khi trả lời. "
+        "Không dùng tên cảnh chung chung, giấu chủ thể, hứa hẹn quá mức hoặc bịa số liệu. "
+        "Cảnh đầu phải cho thấy điều tiêu đề nói tới. Lời đọc bổ sung chi tiết mới."
+    )
     sections.append("chỉ được trả về text json")
     return "\n\n".join(section for section in sections if section)

@@ -645,7 +645,10 @@ def build_render_plan(
                     "type": "video" if media_type == "video" else "photo",
                     "path": local_path,
                     "motion": vp_hint.get("camera_motion") or _motion_for(beat, is_still=media_type != "video"),
-                    "crop_mode": vp_hint.get("crop_mode") or "cover_9_16_center",
+                    "crop_mode": vp_hint.get("crop_mode") or entry.get("crop_mode") or "cover_9_16_center",
+                    "trim_start": float(plan.get("trim_start") or 0.0),
+                    "source_duration": float(plan.get("source_duration") or entry.get("duration_seconds") or 0.0),
+                    "continuous_video": bool(plan.get("continuous_video") or entry.get("continuous_video")),
                 }
             else:
                 warnings.append(f"Beat {beat_number}: asset {asset_id} không có file local -> typography fallback")
@@ -708,12 +711,21 @@ def render_segment_files(
     *,
     render_dir: str,
     safe: Mapping[str, int],
+    high_quality_intermediate: bool = False,
 ) -> list[str]:
     """Render tuần tự từng beat thành seg_XXX.mp4; trả về danh sách đường dẫn."""
 
     paths: list[str] = []
     for index, segment in enumerate(segments):
-        paths.append(_render_segment(segment, index=index, render_dir=render_dir, safe=safe))
+        paths.append(
+            _render_segment(
+                segment,
+                index=index,
+                render_dir=render_dir,
+                safe=safe,
+                high_quality_intermediate=high_quality_intermediate,
+            )
+        )
     return paths
 
 
@@ -804,19 +816,28 @@ def _still_chain(motion: str, num_frames: int, crop_mode: str = "cover_9_16_cent
             "[bg_blur][fg_fit]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30"
         )
     if motion == "slow_pull_out":
-        scale = f"scale=w='1242-108*n/{num_frames}':h='2208-192*n/{num_frames}':eval=frame"
+        # C05 bugfix: preserve source aspect ratio (never stretch 16:9/4:3 photos vertically!)
+        scale = (
+            "scale=1242:2208:force_original_aspect_ratio=increase,"
+            f"crop=1242:2208:x='(iw-1242)/2':y='(ih-2208)/2',"
+            f"scale=w='1242-108*n/{num_frames}':h='2208-192*n/{num_frames}':eval=frame:flags=lanczos"
+        )
         x_expr = "(iw-1080)/2"
     elif motion == "pan_left":
-        scale = "scale=1242:2016:force_original_aspect_ratio=increase"
+        scale = "scale=1242:2016:force_original_aspect_ratio=increase:flags=lanczos"
         x_expr = f"(iw-1080)*(1-n/{num_frames})"
     elif motion == "pan_right":
-        scale = "scale=1242:2016:force_original_aspect_ratio=increase"
+        scale = "scale=1242:2016:force_original_aspect_ratio=increase:flags=lanczos"
         x_expr = f"(iw-1080)*n/{num_frames}"
     elif motion == "static":
-        scale = "scale=1080:1920:force_original_aspect_ratio=increase"
+        scale = "scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos"
         x_expr = "(iw-1080)/2"
     else:
-        scale = f"scale=w='1134+108*n/{num_frames}':h='2016+192*n/{num_frames}':eval=frame"
+        scale = (
+            "scale=1242:2208:force_original_aspect_ratio=increase,"
+            f"crop=1242:2208:x='(iw-1242)/2':y='(ih-2208)/2',"
+            f"scale=w='1134+108*n/{num_frames}':h='2016+192*n/{num_frames}':eval=frame:flags=lanczos"
+        )
         x_expr = "(iw-1080)/2"
     return f"{scale},crop=1080:1920:x='{x_expr}':y='{y_expr}',setsar=1,fps=30"
 
@@ -842,6 +863,7 @@ def _render_segment(
     index: int,
     render_dir: str,
     safe: Mapping[str, int],
+    high_quality_intermediate: bool = False,
 ) -> str:
     """Render một segment theo visual_plan (crop_mode, camera_motion, caption_zone). Trả về đường dẫn mp4."""
 
@@ -894,7 +916,20 @@ def _render_segment(
                     resolved_path = candidate_videos[index % len(candidate_videos)]
 
     if resolved_visual_type == "video" and resolved_path and os.path.isfile(resolved_path):
-        args += ["-ss", "0", "-t", f"{duration:.3f}", "-i", resolved_path]
+        trim_start = max(0.0, float(visual.get("trim_start") or 0.0))
+        source_dur = float(visual.get("source_duration") or 0.0)
+        if source_dur <= 0:
+            try:
+                source_dur = float(probe_video(resolved_path).get("duration") or 0.0)
+            except Exception:
+                source_dur = 0.0
+        if source_dur > 0.5 and trim_start >= source_dur - 0.1:
+            trim_start = round(trim_start % source_dur, 3)
+        needs_loop = bool(source_dur > 0 and (trim_start + duration) > (source_dur - 0.05))
+        if needs_loop:
+            args += ["-stream_loop", "-1", "-ss", f"{trim_start:.3f}", "-t", f"{duration:.3f}", "-i", resolved_path]
+        else:
+            args += ["-ss", f"{trim_start:.3f}", "-t", f"{duration:.3f}", "-i", resolved_path]
         video_chain = _video_chain_for_crop(crop_mode, fade_filter)
     elif resolved_visual_type == "photo" and resolved_path and os.path.isfile(resolved_path):
         source = _ensure_clean_still_image(resolved_path)
@@ -936,10 +971,17 @@ def _render_segment(
     else:
         filter_complex = f"{video_chain};[vbase]format=yuv420p[vout]"
 
+    # C03: When rendering intermediates for final_video.py, use visually lossless fast CRF 12
+    # so final delivery suffers only 1 lossy compression generation instead of double lossy encode.
+    seg_encode_args = (
+        ["-c:v", "libx264", "-crf", "12", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-r", str(FPS)]
+        if high_quality_intermediate
+        else list(FINAL_VIDEO_ARGS)
+    )
     args += [
         "-filter_complex", filter_complex,
         "-map", "[vout]",
-        *FINAL_VIDEO_ARGS,
+        *seg_encode_args,
         "-t", f"{duration:.3f}",
         "-an",
         *CLEAN_METADATA_ARGS,

@@ -124,6 +124,8 @@ def run_worker_process(account_id: str) -> None:
             os.environ.get("TIKTOK_TOPIC_GATE", "off")
         ).strip().lower() not in {"1", "true", "yes", "on"}
 
+        from shared.core.runtime.production_health import note_run
+        before_count = processed_count
         new_videos_batch, videos_to_process = fetch_and_rank_channel_candidates(
             ctx,
             src_url,
@@ -135,6 +137,7 @@ def run_worker_process(account_id: str) -> None:
             manual_topic_approval,
         )
         if not videos_to_process:
+            note_run("tiktok", src_url, 0, clean_tid)
             continue
 
         def mark_candidate_handled(handled_candidate: dict) -> None:
@@ -247,6 +250,7 @@ def run_worker_process(account_id: str) -> None:
                     paths=dl["paths"],
                     vid_url=vid_url,
                     src_url=src_url,
+                    source_name=str(channel.get("source_name") or ""),
                     target_tid=target_tid,
                     target_voice_id=route["target_voice_id"],
                     target_render_settings=route["target_render_settings"],
@@ -279,6 +283,10 @@ def run_worker_process(account_id: str) -> None:
                     quality_score=quality_score,
                     state=state,
                     mark_candidate_handled=mark_candidate_handled,
+                    content_id=rendered.get("content_id", ""),
+                    have_frame_ai=rendered.get("have_frame_ai"),
+                    have_frame_opencv=rendered.get("have_frame_opencv"),
+                    frame_intervals=rendered.get("frame_intervals"),
                 )
                 processed_count += 1
 
@@ -312,8 +320,17 @@ def run_worker_process(account_id: str) -> None:
                     )
             finally:
                 ctx.cleanup_temp()
+                try:
+                    from shared.core.chatgpt_logger import cleanup_chatgpt_temp_artifacts
+
+                    cleanup_chatgpt_temp_artifacts()
+                except Exception:
+                    pass
+                import gc
+                gc.collect()
                 time.sleep(5)
 
+        note_run("tiktok", src_url, processed_count - before_count, clean_tid)
         update_channel_checkpoint(
             ctx,
             tiktok_id=tiktok_id,

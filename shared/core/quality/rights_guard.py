@@ -11,7 +11,15 @@ from typing import Any, Mapping, Sequence
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 DEFAULT_POLICY_PATH = os.path.join(PROJECT_ROOT, "config", "media_source_policy.json")
 
-_APPROVED = {"owned", "licensed", "permission", "public_domain", "remix_allowed", "editorial_photo"}
+_APPROVED = {
+    "owned",
+    "licensed",
+    "permission",
+    "public_domain",
+    "remix_allowed",
+    "editorial_photo",
+    "editorial_video",
+}
 _BLOCKED = {"blocked", "denied", "do_not_use", "expired", "unlicensed"}
 
 

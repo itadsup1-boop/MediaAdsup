@@ -250,6 +250,11 @@ class ArticlePipelineCore:
         _trace_pipeline_step(id_tiktok, article_url, "selected", "start")
         quality_score = 0
         qa_result = None
+        prod_job_id = ""
+        crawl_out = None
+        script_out = None
+        render_out = None
+        ai_result = None
         source_metadata = {"source_url": article_url, "content_hash": ""}
 
         try:
@@ -278,6 +283,7 @@ class ArticlePipelineCore:
                 hide_chrome=hide_chrome,
             )
             source_metadata = script_out["source_metadata"]
+            prod_job_id = str(script_out.get("prod_job_id") or "")
             if script_out["status"] == "skipped":
                 return "skipped"
             if script_out["status"] != "ok":
@@ -285,7 +291,6 @@ class ArticlePipelineCore:
 
             ai_result = script_out["ai_result"]
             quality_score = script_out["quality_score"]
-            prod_job_id = script_out["prod_job_id"]
             prod_report = script_out["prod_report"]
             decision_id = str(script_out.get("decision_id") or "")
 
@@ -373,6 +378,22 @@ class ArticlePipelineCore:
             return False
         finally:
             self._cleanup_job(job_dir)
+            if prod_job_id:
+                try:
+                    from shared.database.maintenance import release_production_job
+
+                    release_production_job(prod_job_id, collect_gc=False)
+                except Exception:
+                    pass
+            try:
+                from shared.core.chatgpt_logger import cleanup_chatgpt_temp_artifacts
+
+                cleanup_chatgpt_temp_artifacts()
+            except Exception:
+                pass
+            crawl_out = script_out = render_out = ai_result = None
+            import gc
+            gc.collect()
 
     def run_once(self):
         print("\n" + "=" * 50)
@@ -445,6 +466,8 @@ class ArticlePipelineCore:
             for future in as_completed(futures):
                 try:
                     channel_id, completed_count = future.result()
+                    from shared.core.runtime.production_health import note_run
+                    note_run("article", channel_id, completed_count, channel_id)
                     print(
                         f"\n✅ Worker kênh {channel_id} kết thúc: "
                         f"{completed_count}/{ARTICLE_SUCCESS_BATCH_SIZE} video thành công."

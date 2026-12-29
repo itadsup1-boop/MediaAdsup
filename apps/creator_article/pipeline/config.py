@@ -59,7 +59,9 @@ except Exception as exc:
     print(f"❌ Lỗi Supabase: {exc}")
     sys.exit(1)
 
-QUALITY_LOG_PATH = os.path.join(PROJECT_ROOT, "data", "quality_log.jsonl")
+from shared.infra.paths import QUALITY_LOG as _CANONICAL_QUALITY_LOG
+
+QUALITY_LOG_PATH = str(_CANONICAL_QUALITY_LOG)
 
 
 def trace_pipeline_step(

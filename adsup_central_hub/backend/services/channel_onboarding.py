@@ -534,6 +534,7 @@ def list_registered_channels_summary(
     vnego_enabled_set = set(vnego_cfg.get("enabled_channels") or [])
     editorials = load_channel_editorials()
     rules = get_effective_channel_rules()
+    from shared.core.channels.hashtags import get_channel_hashtag_config
 
     items: list[dict[str, Any]] = []
     for ch_id in channels_order:
@@ -541,6 +542,7 @@ def list_registered_channels_summary(
         acc = tiktok_map.get(ch_id) or {}
         tiktok_sources = acc.get("channels") if isinstance(acc.get("channels"), list) else []
         rule = rules.get(ch_id) or {}
+        tag_cfg = get_channel_hashtag_config(ch_id)
         items.append(
             {
                 "channel_id": ch_id,
@@ -559,6 +561,8 @@ def list_registered_channels_summary(
                 "has_frame_content": os.path.isfile(os.path.join(ch_dir, "frame_content.png")),
                 "has_editorial": ch_id in editorials,
                 "has_routing": ch_id in rules,
+                "hashtags": list(tag_cfg.get("hashtags") or []),
+                "hashtags_enabled": bool(tag_cfg.get("enabled", True)),
             }
         )
     return items
@@ -664,6 +668,9 @@ def register_channel_bundle(
         disabled: bool = False,
     ) -> tuple[bool, str]:
         dest_channel_file = os.path.join(channel_dir, slot_filename)
+        if disabled:
+            # Never copy another template channel's frame/logo onto a disabled slot.
+            return False, ""
         chosen_name = os.path.basename(str(visual_config.get(chosen_name_key) or "").strip())
         raw_bytes = _decode_data_url_png(uploads.get(upload_b64_key) or "")
         target_lib_dirs = lib_write_dirs_frame if kind == "frame" else lib_write_dirs_logo

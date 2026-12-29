@@ -32,8 +32,8 @@ export default function ToolFacebook() {
   return (
     <div className="facebook-page">
       <ToolPageHeader
-        title="Tool Facebook"
-        description="Tự động cào tin bài Facebook Page và Group độc lập"
+        title="Facebook"
+        description="Quản lý nguồn từ trang và nhóm, duyệt video trước khi đăng."
         status={
           <FacebookViaHeaderStatus
             aiProvider={ctrl.aiProvider}

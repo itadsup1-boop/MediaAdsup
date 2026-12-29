@@ -611,6 +611,10 @@ def _download_beat_asset(
         return None
     if media_type != "video":
         _normalize_downloaded_photo(dest_path)
+    provider_name = str(selected.get("provider") or "").strip().lower()
+    is_web_scraped = provider_name in {"bing_highres", "serpapi_google", "duckduckgo"}
+    default_license_status = "unverified_web_rights" if is_web_scraped else "licensed"
+    default_license_source = f"{provider_name}_web_unverified" if is_web_scraped else "pexels_license"
     return {
         "asset_id": asset_id,
         "beat_number": entry.get("beat_number"),
@@ -620,8 +624,8 @@ def _download_beat_asset(
         "page_url": selected.get("page_url"),
         "local_path": os.path.relpath(dest_path, directory),
         "media_type": selected.get("media_type"),
-        "license_status": "licensed",
-        "license_source": str(selected.get("license_source") or "pexels_license"),
+        "license_status": str(selected.get("license_status") or default_license_status),
+        "license_source": str(selected.get("license_source") or default_license_source),
         "downloaded_at": _now_iso(),
         "relevance_score": selected.get("relevance_score"),
         "country": selected.get("country") or None,
@@ -661,24 +665,24 @@ def _scan_downloaded_asset(
 
 
 def _load_gemini_vision_key() -> str:
-    for env_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
-        val = str(os.getenv(env_name) or "").strip()
-        if val:
-            return val
-    env_path = os.path.join(_PROJECT_ROOT, ".env")
-    if os.path.isfile(env_path):
-        try:
-            with open(env_path, "r", encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    s = line.strip()
-                    for prefix in ("GEMINI_API_KEY=", "GOOGLE_API_KEY="):
-                        if s.startswith(prefix):
-                            v = s.split("=", 1)[1].strip().strip('"').strip("'")
-                            if v:
-                                return v
-        except Exception:
-            pass
-    return ""
+    from shared.core.gemini_keys import get_primary_gemini_api_key
+
+    return get_primary_gemini_api_key()
+
+
+_VISION_VERIFY_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def _unverified_vision_result(reason: str) -> dict[str, Any]:
+    """Honest fail-closed result when Vision cannot verify an image (A03: never fabricate score=100)."""
+    return {
+        "passed": False,
+        "verified": False,
+        "status": "unverified",
+        "score": None,
+        "reason": reason,
+        "skipped": True,
+    }
 
 
 def _verify_image_matches_beat_vision(
@@ -690,26 +694,39 @@ def _verify_image_matches_beat_vision(
 ) -> dict[str, Any]:
     """Lớp kiểm duyệt ảnh bằng Gemini Flash Vision: xác nhận ảnh thật sự khớp chủ thể & bối cảnh beat."""
     if str(os.getenv("MEDIA_VISION_VERIFY", "on")).strip().lower() in {"0", "false", "off", "no"}:
-        return {"passed": True, "score": 100, "reason": "vision_disabled", "skipped": True}
+        return _unverified_vision_result("vision_disabled")
     api_key = _load_gemini_vision_key()
     if not api_key or not os.path.isfile(local_path):
-        return {"passed": True, "score": 100, "reason": "no_api_key_or_file", "skipped": True}
+        return _unverified_vision_result("no_api_key_or_file")
 
+    cache_key = ""
     try:
         import base64
+        import hashlib
         import io
         import json as _json
         import requests
         from PIL import Image
 
-        with Image.open(local_path) as img:
+        with open(local_path, "rb") as raw_fh:
+            raw_bytes = raw_fh.read()
+        img_hash = hashlib.sha256(raw_bytes).hexdigest()[:24]
+        ctx_hash = hashlib.sha256(
+            f"{article_title}|{visual_query}|{voice_over[:220]}".encode("utf-8", errors="ignore")
+        ).hexdigest()[:16]
+        cache_key = f"{img_hash}:{ctx_hash}"
+        cached = _VISION_VERIFY_CACHE.get(cache_key)
+        if cached is not None:
+            return dict(cached)
+
+        with Image.open(io.BytesIO(raw_bytes)) as img:
             rgb = img.convert("RGB")
             rgb.thumbnail((512, 512))
             buf = io.BytesIO()
             rgb.save(buf, format="JPEG", quality=75)
             img_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     except Exception:
-        return {"passed": True, "score": 100, "reason": "image_encode_skipped", "skipped": True}
+        return _unverified_vision_result("image_encode_failed")
 
     prompt = (
         "Bạn là biên tập viên hình ảnh tin tức. Hãy xem bức ảnh đính kèm và đánh giá xem ảnh này có phù hợp "
@@ -734,32 +751,71 @@ def _verify_image_matches_beat_vision(
         ],
         "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
     }
-    for model in ("gemini-2.5-flash", "gemini-3.5-flash-lite"):
-        try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-            resp = requests.post(url, json=payload, timeout=10.0)
-            if resp.status_code != 200:
+    from shared.core.gemini_keys import (
+        GeminiKeyRotatableError,
+        execute_with_gemini_keys,
+        is_gemini_key_rotatable_error,
+    )
+
+    def _verify_one_key(current_key: str) -> dict[str, Any] | None:
+        rotatable: tuple[int, str, str, int] | None = None
+        for model in ("gemini-3.5-flash-lite", "gemini-2.5-flash"):
+            try:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={current_key}"
+                resp = requests.post(url, json=payload, timeout=10.0)
+                if resp.status_code != 200:
+                    should_rot, reason, cd_sec = is_gemini_key_rotatable_error(
+                        resp.status_code, resp.text[:240]
+                    )
+                    if should_rot:
+                        if reason == "invalid_api_key":
+                            raise GeminiKeyRotatableError(
+                                f"{model} HTTP {resp.status_code}",
+                                status_code=resp.status_code,
+                                reason=reason,
+                                cooldown_seconds=cd_sec,
+                            )
+                        if rotatable is None:
+                            rotatable = (resp.status_code, f"{model} HTTP {resp.status_code}", reason, cd_sec)
+                    continue
+                body = resp.json()
+                text = (
+                    (((body.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])[0].get("text")
+                    or ""
+                ).strip()
+                text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text).strip()
+                parsed = _json.loads(text)
+                if isinstance(parsed, dict) and "match" in parsed:
+                    score = int(parsed.get("score") if parsed.get("score") is not None else (80 if parsed["match"] else 20))
+                    passed = bool(parsed["match"]) and score >= 55
+                    verdict = {
+                        "passed": passed,
+                        "verified": True,
+                        "status": "verified" if passed else "rejected",
+                        "score": score,
+                        "reason": str(parsed.get("reason") or "")[:160],
+                        "model": model,
+                        "skipped": False,
+                    }
+                    if cache_key:
+                        _VISION_VERIFY_CACHE[cache_key] = dict(verdict)
+                    return verdict
+            except GeminiKeyRotatableError:
+                raise
+            except Exception:
                 continue
-            body = resp.json()
-            text = (
-                (((body.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])[0].get("text")
-                or ""
-            ).strip()
-            text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text).strip()
-            parsed = _json.loads(text)
-            if isinstance(parsed, dict) and "match" in parsed:
-                score = int(parsed.get("score") if parsed.get("score") is not None else (80 if parsed["match"] else 20))
-                passed = bool(parsed["match"]) and score >= 55
-                return {
-                    "passed": passed,
-                    "score": score,
-                    "reason": str(parsed.get("reason") or "")[:160],
-                    "model": model,
-                    "skipped": False,
-                }
-        except Exception:
-            continue
-    return {"passed": True, "score": 100, "reason": "vision_api_unavailable", "skipped": True}
+        if rotatable is not None:
+            code, msg, reason, cd_sec = rotatable
+            raise GeminiKeyRotatableError(msg, status_code=code, reason=reason, cooldown_seconds=cd_sec)
+        return None
+
+    try:
+        res = execute_with_gemini_keys(_verify_one_key, purpose="Media Vision Verify")
+        if isinstance(res, dict):
+            return res
+    except Exception:
+        pass
+    return _unverified_vision_result("vision_api_unavailable")
 
 
 def _finalize_plan_payload(
@@ -936,11 +992,17 @@ def _download_and_filter_beat_candidates(
                 voice_over=str(entry.get("voice_over") or ""),
             )
             record["vision_check"] = v_res
-            if not v_res.get("passed", True):
-                last_reason = f"vision_mismatch: {v_res.get('reason', '')}"
+            is_unverified = bool(v_res.get("skipped")) or v_res.get("verified") is False or v_res.get("status") == "unverified"
+            is_passed = v_res.get("passed") is True and not is_unverified
+            record["vision_status"] = (
+                "unverified" if is_unverified else ("verified" if is_passed else "rejected")
+            )
+            if not is_passed:
+                err_tag = "vision_unverified" if is_unverified else "vision_mismatch"
+                last_reason = f"{err_tag}: {v_res.get('reason', '')}"
                 print(
-                    f"   👁️ [Vision Filter] Loại ảnh lạc đề Beat {entry.get('beat_number')} "
-                    f"(score={v_res.get('score')}): {v_res.get('reason')}"
+                    f"   👁️ [Vision Filter] Loại ảnh {'chưa xác minh' if is_unverified else 'lạc đề'} "
+                    f"Beat {entry.get('beat_number')} (score={v_res.get('score')}): {v_res.get('reason')}"
                 )
                 try:
                     os.remove(full_local)
@@ -1244,6 +1306,186 @@ def _reuse_verified_job_asset_for_beat(
     return True
 
 
+def _probe_local_video_info(video_path: str) -> dict[str, Any]:
+    width, height, duration = 0, 0, 0.0
+    try:
+        import subprocess
+        from shared.core.ffmpeg_utils import ffprobe_command
+
+        res = subprocess.run(
+            [
+                *ffprobe_command(),
+                "-v", "error",
+                "-show_entries", "stream=width,height:format=duration",
+                "-of", "json",
+                video_path,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            info = json.loads(res.stdout)
+            for st in info.get("streams") or []:
+                if int(st.get("width") or 0) > 0 and int(st.get("height") or 0) > 0:
+                    width = int(st["width"])
+                    height = int(st["height"])
+                    break
+            fmt_dur = float((info.get("format") or {}).get("duration") or 0.0)
+            if fmt_dur > 0:
+                duration = round(fmt_dur, 3)
+    except Exception:
+        pass
+    return {"width": width, "height": height, "duration_seconds": duration}
+
+
+def _prepare_article_video_pool(
+    article_video_assets: Any,
+    *,
+    directory: str,
+    article_title: str = "",
+    default_source_url: str = "",
+) -> list[dict[str, Any]]:
+    """Chuẩn bị video gốc đã cào trực tiếp từ bài báo (vd clip camera hành trình VnExpress Tình huống).
+
+    Copy sẵn 1 bản vào ``job_dir/assets/article_video_XXX.mp4`` để mọi beat cùng tham chiếu và phát
+    liên tục theo đúng timeline voiceover mà không trùng lặp tệp trên ổ đĩa.
+    """
+    if not article_video_assets:
+        return []
+    assets_dir = os.path.join(directory, "assets")
+    os.makedirs(assets_dir, exist_ok=True)
+    pool: list[dict[str, Any]] = []
+    seen_src: set[str] = set()
+    for idx, item in enumerate(list(article_video_assets), start=1):
+        if isinstance(item, str):
+            raw_path = item
+            meta: dict[str, Any] = {}
+        elif isinstance(item, Mapping):
+            raw_path = str(item.get("path") or item.get("local_path") or "").strip()
+            meta = dict(item)
+        else:
+            continue
+        if not raw_path or not os.path.isfile(raw_path):
+            continue
+        try:
+            if os.path.getsize(raw_path) < 1024:
+                continue
+        except OSError:
+            continue
+        norm_src = os.path.abspath(raw_path)
+        if norm_src in seen_src:
+            continue
+        seen_src.add(norm_src)
+
+        ext = os.path.splitext(norm_src)[1].lower()
+        if ext not in {".mp4", ".mov", ".mkv", ".webm"}:
+            ext = ".mp4"
+        asset_id = f"article_video_{len(pool) + 1:03d}"
+        dest_path = os.path.join(assets_dir, f"{asset_id}{ext}")
+        try:
+            if os.path.abspath(dest_path) != norm_src:
+                shutil.copy2(norm_src, dest_path)
+        except Exception:
+            continue
+
+        probed = _probe_local_video_info(dest_path)
+        width = int(meta.get("width") or probed.get("width") or 0)
+        height = int(meta.get("height") or probed.get("height") or 0)
+        duration = float(meta.get("duration_seconds") or meta.get("duration") or probed.get("duration_seconds") or 0.0)
+        crop_mode = "fit_blur_bg" if (width > 0 and height > 0 and (width / float(height)) >= 1.25) else "cover_9_16_center"
+        src_url = str(meta.get("source_url") or default_source_url or "").strip()
+        asset_url = str(meta.get("asset_url") or src_url or f"file://{norm_src}").strip()
+        source_name = str(meta.get("source_name") or "VnExpress").strip() or "article_source"
+
+        pool.append(
+            {
+                "asset_id": asset_id,
+                "provider_asset_id": f"article_video:{idx}:{os.path.basename(norm_src)}",
+                "local_path": os.path.relpath(dest_path, directory),
+                "asset_url": asset_url,
+                "page_url": src_url,
+                "source_name": source_name,
+                "width": width,
+                "height": height,
+                "duration_seconds": duration,
+                "crop_mode": crop_mode,
+                "description": str(meta.get("description") or article_title or "").strip(),
+            }
+        )
+    return pool
+
+
+def _assign_article_video_to_beat(
+    entry: dict[str, Any],
+    video_item: Mapping[str, Any],
+    *,
+    trim_start: float = 0.0,
+) -> dict[str, Any]:
+    """Gán video gốc của bài báo (phát liên tục theo offset ``trim_start``) vào một beat."""
+    asset_id = str(video_item["asset_id"])
+    pid = str(video_item["provider_asset_id"])
+    source_dur = float(video_item.get("duration_seconds") or 0.0)
+    effective_trim = round(trim_start % source_dur, 3) if source_dur > 0.5 else round(max(0.0, trim_start), 3)
+    crop_mode = str(video_item.get("crop_mode") or "fit_blur_bg")
+
+    selected = {
+        "provider": "article_source",
+        "provider_asset_id": pid,
+        "media_type": "video",
+        "asset_url": video_item["asset_url"],
+        "page_url": video_item["page_url"],
+        "width": int(video_item.get("width") or 0),
+        "height": int(video_item.get("height") or 0),
+        "duration_seconds": source_dur,
+        "author": video_item["source_name"],
+        "description": video_item["description"],
+        "tags": ["article_video", "situation_clip"],
+        "license_source": "article_editorial_video",
+        "rights_status": "editorial_video",
+        "relevance_score": 1.0,
+        "crop_mode": crop_mode,
+    }
+    record = {
+        "asset_id": asset_id,
+        "beat_number": entry.get("beat_number"),
+        "provider": "article_source",
+        "provider_asset_id": pid,
+        "asset_url": video_item["asset_url"],
+        "page_url": video_item["page_url"],
+        "source_name": video_item["source_name"],
+        "local_path": video_item["local_path"],
+        "media_type": "video",
+        "width": int(video_item.get("width") or 0),
+        "height": int(video_item.get("height") or 0),
+        "duration_seconds": source_dur,
+        "crop_mode": crop_mode,
+        "license_status": "editorial_video",
+        "license_source": "article_editorial_video",
+        "rights_status": "editorial_video",
+        "downloaded_at": _now_iso(),
+        "relevance_score": 1.0,
+        "country": "VN",
+        "country_verification": "article_source",
+        "city": None,
+        "logo_scan": "passed",
+        "watermark_scan": {"detected": False},
+        "is_ai_generated": False,
+        "publisher_asset": True,
+        "continuous_video": True,
+    }
+    entry["kind"] = KIND_BROLL
+    entry["asset_id"] = asset_id
+    entry["selected"] = selected
+    entry["media_type"] = "video"
+    entry["reason"] = ""
+    entry["trim_start"] = effective_trim
+    entry["source_duration"] = source_dur
+    entry["continuous_video"] = True
+    entry["crop_mode"] = crop_mode
+    return record
+
+
 def plan_media_for_job(
     job_id: str,
     *,
@@ -1255,6 +1497,7 @@ def plan_media_for_job(
     vision_verifier: Callable[..., dict[str, Any]] | None = None,
     allow_missing_api_key: bool = False,
     article_image_assets: Any = None,
+    article_video_assets: Any = None,
 ) -> dict[str, Any]:
     """Dựng media plan + manifest cho job và ghi vào thư mục job.
 
@@ -1278,6 +1521,13 @@ def plan_media_for_job(
     assets_dir = os.path.join(directory, "assets")
     os.makedirs(assets_dir, exist_ok=True)
 
+    article_video_pool = _prepare_article_video_pool(
+        article_video_assets,
+        directory=directory,
+        article_title=article_title,
+        default_source_url=str(source_meta.get("source_url") or ""),
+    )
+
     _, configured_key = get_stock_provider_config()
     key = str(api_key or "").strip() or configured_key
     needs_search = any(
@@ -1286,11 +1536,22 @@ def plan_media_for_job(
         for beat in storyboard["beats"]
         if isinstance(beat, Mapping)
     )
-    if not key and http_get is None and needs_search and not allow_missing_api_key and not article_image_assets:
+    if (
+        not key
+        and http_get is None
+        and needs_search
+        and not allow_missing_api_key
+        and not article_image_assets
+        and not article_video_pool
+    ):
         raise RuntimeError("PEXELS_API_KEY_MISSING")
 
     usage: dict[str, int] = {}
     beat_entries: list[dict[str, Any]] = []
+    manifest: list[dict[str, Any]] = []
+    manifest_ids_seen: set[str] = set()
+    video_cursor_sec = 0.0
+
     for beat in storyboard["beats"]:
         if not isinstance(beat, Mapping):
             continue
@@ -1313,6 +1574,37 @@ def plan_media_for_job(
                 "text_only_allowed": True,
                 "reason": "graphic_fallback_per_brief",
             }
+        elif article_video_pool:
+            # Ưu tiên tuyệt đối video tình huống gốc của chính bài báo (VD: VnExpress Tình huống giao thông)
+            # phát liên tục theo từng beat thay vì thay bằng ảnh stock lạc đề.
+            brief = build_visual_search_brief(beat, fact_sheet=fact_sheet, article_context=article_title)
+            entry = {
+                "beat_number": beat.get("beat_number"),
+                "role": str(beat.get("role") or ""),
+                "kind": KIND_BROLL,
+                "visual_query": str(beat.get("visual_query") or ""),
+                "visual_search_brief": brief,
+                "asset_search_queries": [],
+                "search_query": cleaned,
+                "media_type": "video",
+                "candidates_evaluated": len(article_video_pool),
+                "selected": None,
+                "text_only_allowed": False,
+                "reason": "",
+            }
+            primary_vid = article_video_pool[0]
+            vid_rec = _assign_article_video_to_beat(
+                entry,
+                primary_vid,
+                trim_start=video_cursor_sec,
+            )
+            if vid_rec["asset_id"] not in manifest_ids_seen:
+                manifest.append(vid_rec)
+                manifest_ids_seen.add(vid_rec["asset_id"])
+            start_s = float(beat.get("start_sec") or 0.0)
+            end_s = float(beat.get("end_sec") or 0.0)
+            est_dur = (end_s - start_s) if end_s > start_s else float(beat.get("duration_hint") or 4.0)
+            video_cursor_sec += max(1.5, est_dur)
         elif not key and http_get is None and (allow_missing_api_key or article_image_assets):
             brief = build_visual_search_brief(beat, fact_sheet=fact_sheet, article_context=article_title)
             entry = {
@@ -1343,7 +1635,6 @@ def plan_media_for_job(
             )
         beat_entries.append(entry)
 
-    manifest: list[dict[str, Any]] = []
     scanner = watermark_scanner or scan_asset_watermark
     active_vision_verifier = vision_verifier or (_verify_image_matches_beat_vision if http_download is None else None)
     article_photo_pool = _prepare_article_image_pool(
@@ -1353,6 +1644,9 @@ def plan_media_for_job(
         default_source_url=str(source_meta.get("source_url") or ""),
     )
     for index, entry in enumerate(beat_entries, start=1):
+        if entry.get("asset_id") and entry["asset_id"] in manifest_ids_seen:
+            # Đã gán trực tiếp từ video gốc của bài báo
+            continue
         if entry.get("selected"):
             asset_id = f"stock_{index:03d}"
             record, fail_reason = _download_and_filter_beat_candidates(
@@ -1412,6 +1706,7 @@ def retry_missing_media_for_job(
     vision_verifier: Callable[..., dict[str, Any]] | None = None,
     threshold_override: float | None = None,
     article_image_assets: Any = None,
+    article_video_assets: Any = None,
 ) -> dict[str, Any]:
     """Tìm lại ảnh/video CHỈ cho các beat đang thiếu hoặc bị loại (media_required / rejected / missing) (#21)."""
     directory = _job_directory(job_id, jobs_dir)
@@ -1429,6 +1724,7 @@ def retry_missing_media_for_job(
             watermark_scanner=watermark_scanner,
             vision_verifier=vision_verifier,
             article_image_assets=article_image_assets,
+            article_video_assets=article_video_assets,
         )
 
     existing_manifest = list(load_job_artifact(job_id, "assets_manifest", jobs_dir=jobs_dir) or [])

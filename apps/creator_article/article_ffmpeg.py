@@ -68,6 +68,17 @@ def sync_channel_assets(id_tiktok: str):
             
         files = [f.get("name") for f in res if isinstance(f, dict) and f.get("name")]
         
+        local_cfg = {}
+        local_cfg_path = os.path.join(channel_dir, "config.json")
+        if os.path.exists(local_cfg_path):
+            try:
+                with open(local_cfg_path, "r", encoding="utf-8") as cf:
+                    loaded = json.load(cf)
+                if isinstance(loaded, dict):
+                    local_cfg = loaded
+            except Exception:
+                local_cfg = {}
+
         for file_name in files:
             if file_name in ["frame_intro.png", "frame_content.png", "frame.png", "logo.png", "config.json"]:
                 local_path = os.path.join(channel_dir, file_name)
@@ -76,6 +87,16 @@ def sync_channel_assets(id_tiktok: str):
                 # render. A new machine (without a local file) still gets the
                 # cloud configuration on first sync.
                 if file_name == "config.json" and os.path.exists(local_path):
+                    continue
+                if file_name == "frame_content.png" and (
+                    local_cfg.get("frame_content_disabled") is True
+                    or local_cfg.get("has_frame_content") is False
+                ):
+                    continue
+                if file_name == "frame_intro.png" and (
+                    local_cfg.get("frame_intro_disabled") is True
+                    or local_cfg.get("has_frame_intro") is False
+                ):
                     continue
                 storage_path = f"{storage_folder}/{file_name}"
                 try:
@@ -88,10 +109,11 @@ def sync_channel_assets(id_tiktok: str):
     except Exception as e:
         print(f"   ⚠️ Lỗi kết nối Supabase Storage để đồng bộ assets: {e}")
 
-def get_channel_config(id_tiktok: str) -> dict:
+def get_channel_config(id_tiktok: str, *, sync_assets: bool = True) -> dict:
     """Đọc cấu hình frame và logo của một kênh cụ thể, có fallback về mặc định."""
     # Đồng bộ từ Supabase Storage trước
-    sync_channel_assets(id_tiktok)
+    if sync_assets:
+        sync_channel_assets(id_tiktok)
     
     channel_dir = os.path.join(CHANNELS_DIR, id_tiktok)
     config_path = os.path.join(channel_dir, "config.json")
@@ -220,6 +242,7 @@ def create_article_video(
     is_sensitive: bool = False,
     beats: list | None = None,
     subtitle_style: str = "keyword_highlight",
+    editorial_plan: dict | None = None,
 ):
     """
     Dựng video từ mảng ảnh tĩnh và file âm thanh (hook + script).
@@ -227,6 +250,14 @@ def create_article_video(
     """
     print(f"\n🎬 Đang dựng video cho kênh: {id_tiktok}")
     
+    if editorial_plan is not None:
+        from shared.core.video.editorial_cut import render_editorial_cut
+
+        return render_editorial_cut(output_path, beats, [hook_voice_path, script_voice_path],
+                                    photos=image_paths, channel_id=id_tiktok,
+                                    text_settings=get_channel_config(id_tiktok, sync_assets=False),
+                                    **editorial_plan)
+
     # 1. Lấy thông số cấu hình của kênh này
     cfg = get_channel_config(id_tiktok)
     
@@ -263,7 +294,7 @@ def create_article_video(
     if num_imgs == 0 or audio_dur == 0:
         return
 
-    # ═══ CHUẨN HOÁ ẢNH VỚI PILLOW TRÁNH LỖI FFMPEG (SVG, GIF, v.v) ═══
+    # Validate inputs without rewriting the original assets.
     valid_images = []
     try:
         from PIL import Image
@@ -271,10 +302,7 @@ def create_article_video(
             if not os.path.exists(img): continue
             try:
                 with Image.open(img) as im:
-                    if im.mode != "RGB":
-                        im = im.convert("RGB")
-                    # Ghi đè lại để đảm bảo là JPEG thực thụ
-                    im.save(img, "JPEG", quality=95)
+                    im.verify()
                     valid_images.append(img)
             except Exception as e:
                 print(f"   ⚠️ Bỏ qua ảnh không hợp lệ {os.path.basename(img)}: {e}")
@@ -361,7 +389,7 @@ def create_article_video(
         if subtitle_style == "normal":
             keywords = []
         ass_out = output_path.replace(".mp4", "_body.ass")
-        ass_path = generate_word_ass(
+        ass_path = None if script_text.strip() else generate_word_ass(
             script_voice_path, 
             ass_out, 
             time_offset=hook_dur, 
@@ -380,7 +408,7 @@ def create_article_video(
             text_align=subtitle_preset.get("text_align", "center"),
         )
         if not ass_path and script_text:
-            print("   ⚠️ Whisper không tạo được subtitle, dùng script_voice text để tạo karaoke gần đúng...")
+            print("   Dùng nguyên văn kịch bản cho phụ đề.")
             ass_path = generate_text_ass(
                 script_text,
                 ass_out,
@@ -431,43 +459,11 @@ def create_article_video(
         v_seg = f"[v_seg{idx}]"
         
         filter_complex_parts.append(
-            f"[{idx}:v]crop='iw*(1-0.3*gt(iw/ih,1.2))':'ih':'(iw-ow)/2':'0'[cropped{idx}];"
-            f"[cropped{idx}]split=2{bg_raw}{fg_raw};"
-            f"{bg_raw}scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=10:2{bg};"
-            f"{fg_raw}scale=1080:1920:force_original_aspect_ratio=decrease,{color_filter}{fg};"
-            f"{bg}{fg}overlay=(W-w)/2:(H-h)/2-50,setsar=1{overlay_pad}"
+            f"[{idx}:v]scale=1016:1050:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+            f"{color_filter},setsar=1,pad=1080:1920:(ow-iw)/2:170+(1050-ih)/2:color=0x0B1729{overlay_pad}"
         )
         
-        effect = segment.motion
-        num_frames = max(1, int(input_duration * 30))
-        
-        # Pan: scale lên lớn hơn rồi crop di chuyển
-        expr_x = "'(iw-1080)/2'"
-        expr_y = "'(ih-1920)/2'"
-        
-        if effect == "pan_left":
-            expr_x = f"'(iw-1080)*(1-n/{num_frames})'"
-        elif effect == "pan_right":
-            expr_x = f"'(iw-1080)*(n/{num_frames})'"
-
-        scale_filter = "scale=1242:2208"
-        if effect == "slow_push_in":
-            scale_filter = (
-                f"scale=w='1134+108*n/{num_frames}':"
-                f"h='2016+192*n/{num_frames}':eval=frame"
-            )
-        elif effect == "slow_pull_out":
-            scale_filter = (
-                f"scale=w='1242-108*n/{num_frames}':"
-                f"h='2208-192*n/{num_frames}':eval=frame"
-            )
-        elif effect == "static":
-            scale_filter = "scale=1134:2016"
-            
-        filter_complex_parts.append(
-            f"{overlay_pad}{scale_filter},"
-            f"crop=1080:1920:x={expr_x}:y={expr_y}{v_seg}"
-        )
+        filter_complex_parts.append(f"{overlay_pad}null{v_seg}")
 
     # ═══ CROSSFADE TRANSITIONS giữa các ảnh ═══
     if num_imgs == 1:

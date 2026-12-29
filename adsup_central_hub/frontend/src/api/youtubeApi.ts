@@ -98,6 +98,35 @@ export interface YouTubeHistoryItem {
   processed_at?: string;
 }
 
+export interface YouTubeRepurposeCandidate {
+  video_id: string;
+  url: string;
+  source_id: string;
+  source_name: string;
+  title_vi: string;
+  orig_title: string;
+  hook_vi?: string;
+  upload_date?: string;
+  duration?: number;
+  thumbnail?: string;
+  from_channels: string[];
+  target_channel: string;
+  confidence: number;
+  method: string;
+  is_default_fallback: boolean;
+  reason: string;
+  age_days: number | null;
+  last_processed_at?: string;
+}
+
+export interface YouTubeRepurposePreviewResponse {
+  status: string;
+  total_scanned: number;
+  total_candidates: number;
+  by_target: Record<string, number>;
+  items: YouTubeRepurposeCandidate[];
+}
+
 export const youtubeApi = {
   getSources: () =>
     apiGet<{ sources: YouTubeSourceRecord[]; all_channels: string[]; total: number }>(
@@ -182,5 +211,75 @@ export const youtubeApi = {
     apiPost<{ status?: string; stopped_ids?: string[]; stopped_count?: number }>(
       '/api/youtube/stop',
       sourceId ? { source_id: sourceId } : {},
+    ),
+  getCookiesStatus: () =>
+    apiGet<{
+      has_cookies: boolean;
+      cookie_count: number;
+      has_auth_cookie: boolean;
+      updated_at: string | null;
+    }>('/api/youtube/cookies/status'),
+  saveCookies: (rawCookies: string) =>
+    apiRequestJson<{
+      status?: string;
+      has_cookies?: boolean;
+      cookie_count?: number;
+      has_auth_cookie?: boolean;
+      source_format?: string;
+      updated_at?: string;
+      detail?: string;
+    }>('/api/youtube/cookies', {
+      method: 'POST',
+      body: JSON.stringify({ raw_cookies: rawCookies }),
+    }),
+  deleteCookies: () => apiDelete<{ status?: string; removed?: boolean }>('/api/youtube/cookies'),
+  previewRepurpose: (options?: {
+    targetChannels?: string[];
+    sourceIds?: string[];
+    minAgeDays?: number;
+    strictNicheOnly?: boolean;
+    forceRefresh?: boolean;
+    limit?: number;
+    signal?: AbortSignal;
+  }) =>
+    apiRequestJson<YouTubeRepurposePreviewResponse & { detail?: string }>(
+      '/api/youtube/repurpose/preview',
+      {
+        method: 'POST',
+        signal: options?.signal,
+        body: JSON.stringify({
+          ...(options?.targetChannels && options.targetChannels.length > 0
+            ? { target_channels: options.targetChannels }
+            : {}),
+          ...(options?.sourceIds && options.sourceIds.length > 0 ? { source_ids: options.sourceIds } : {}),
+          min_age_days: options?.minAgeDays ?? 0,
+          strict_niche_only: options?.strictNicheOnly ?? true,
+          ...(options?.forceRefresh ? { force_refresh: true } : {}),
+          limit: options?.limit ?? 100,
+        }),
+      },
+    ),
+  startRepurpose: (options: {
+    targetChannels?: string[];
+    sourceIds?: string[];
+    videoIds?: string[];
+    minAgeDays?: number;
+    strictNicheOnly?: boolean;
+    limit?: number;
+    editMode?: string;
+  }) =>
+    apiPost<{ status?: string; pid?: number; source_id?: string; limit?: number; message?: string }>(
+      '/api/youtube/repurpose/start',
+      {
+        ...(options.targetChannels && options.targetChannels.length > 0
+          ? { target_channels: options.targetChannels }
+          : {}),
+        ...(options.sourceIds && options.sourceIds.length > 0 ? { source_ids: options.sourceIds } : {}),
+        ...(options.videoIds && options.videoIds.length > 0 ? { video_ids: options.videoIds } : {}),
+        min_age_days: options.minAgeDays ?? 0,
+        strict_niche_only: options.strictNicheOnly ?? true,
+        limit: options.limit ?? 10,
+        edit_mode: options.editMode ?? 'intro_frame_body_clean_ai_voice',
+      },
     ),
 };

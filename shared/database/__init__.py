@@ -20,7 +20,11 @@ from shared.database.jsonl_store import (
     read_jsonl_tail,
     rotate_jsonl_if_needed,
 )
-from shared.database.maintenance import get_storage_health, run_storage_maintenance
+from shared.database.maintenance import (
+    get_storage_health,
+    release_production_job,
+    run_storage_maintenance,
+)
 from shared.database.paths import (
     ARCHIVES_DIR,
     DATA_DIR,
@@ -60,5 +64,6 @@ __all__ = [
     "load_channel_state",
     "save_channel_state",
     "get_storage_health",
+    "release_production_job",
     "run_storage_maintenance",
 ]

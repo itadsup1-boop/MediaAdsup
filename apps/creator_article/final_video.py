@@ -42,6 +42,7 @@ from shared.core.beat_timeline import plan_beat_timeline, resolve_intro_overlay_
 from shared.core.safe_zone import plan_text_layout
 from shared.core.channel_editorial import TARGET_VOICE_SPEED
 from shared.core.video.edit_mode_config import TEXT_AND_SUB_KEYS, resolve_effective_edit_mode
+from shared.core.video.source_credit import SourceCreditError, apply_source_credit
 from shared.core.video_encoding import CLEAN_METADATA_ARGS, FINAL_AUDIO_ARGS
 from shared.core.video_qa import run_video_qa
 from shared.modules.subtitle_renderer import (
@@ -304,18 +305,36 @@ def produce_voice(
 
 
 def apply_real_timeline(segments: list[dict[str, Any]], timeline: Any) -> list[dict[str, Any]]:
-    """Thay duration/start/transition của render plan bằng timeline audio thật."""
+    """Thay duration/start/transition của render plan bằng timeline audio thật.
+
+    Đồng thời tính lại ``trim_start`` liên tục cho các beat cùng dùng 1 video tình huống gốc
+    (``continuous_video=True``) để clip chạy mượt từ đầu đến cuối theo đúng nhịp voiceover.
+    """
 
     timeline_segments = list(timeline.segments)
     if len(timeline_segments) != len(segments):
         raise ValueError(
             f"TIMELINE_MISMATCH: {len(segments)} segment vs {len(timeline_segments)} beat audio."
         )
+    video_cursors: dict[str, float] = {}
     for segment, timeline_segment in zip(segments, timeline_segments):
-        segment["duration"] = max(MIN_SEGMENT_SECONDS, round(float(timeline_segment.duration), 3))
+        dur = max(MIN_SEGMENT_SECONDS, round(float(timeline_segment.duration), 3))
+        segment["duration"] = dur
         segment["start_sec"] = round(float(timeline_segment.start), 3)
         if timeline_segment.transition:
             segment["transition"] = str(timeline_segment.transition)
+        visual = segment.get("visual")
+        if (
+            isinstance(visual, dict)
+            and visual.get("type") == "video"
+            and visual.get("continuous_video")
+            and visual.get("path")
+        ):
+            v_key = str(visual["path"])
+            cursor = video_cursors.get(v_key, 0.0)
+            src_dur = float(visual.get("source_duration") or 0.0)
+            visual["trim_start"] = round(cursor % src_dur, 3) if src_dur > 0.5 else round(cursor, 3)
+            video_cursors[v_key] = cursor + dur
     return segments
 
 
@@ -522,7 +541,12 @@ def render_final_video(
     concat_path = os.path.join(directory, "final_silent.mp4")
     seg_paths: list[str] = []
     try:
-        seg_paths = render_segment_files(segments, render_dir=render_dir, safe=safe)
+        seg_paths = render_segment_files(
+            segments,
+            render_dir=render_dir,
+            safe=safe,
+            high_quality_intermediate=True,
+        )
         concat_segments(
             seg_paths,
             concat_path,
@@ -750,6 +774,14 @@ def render_final_video(
         os.unlink(concat_path)
     except OSError:
         pass
+
+    source_name = str(source_doc.get("source_name") or "").strip()
+    if source_name:
+        try:
+            apply_source_credit(output_path, source_name)
+            print(f"   🏷️ Đã gắn nguồn: {source_name}", flush=True)
+        except SourceCreditError as exc:
+            raise ValueError(f"SOURCE_CREDIT_FAILED: {exc}") from exc
 
     # 7) VideoQA bắt buộc — ghi kết quả vào report trước, không đạt thì chặn.
     print("   🔎 Đang kiểm định chất lượng VideoQA...", flush=True)

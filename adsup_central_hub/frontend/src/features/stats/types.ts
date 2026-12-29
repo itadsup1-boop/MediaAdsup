@@ -1,4 +1,6 @@
 export interface SourceCounts {
+  youtube: number;
+  vnego: number;
   article: number;
   tiktok: number;
   facebook_page: number;
@@ -21,6 +23,12 @@ export interface FacebookPageRow {
 }
 
 export interface ProductionStatsResponse {
+  health?: {
+    basis: string;
+    checked_at?: string;
+    sources: Record<string, Partial<Record<'uploaded'|'review'|'failed'|'rejected'|'verified'|'unchecked'|'check_required',number>>>;
+    alerts: Array<{source:string;name:string;channel:string;runs:number}>;
+  };
   updated_at: string;
   today_date: string;
   today: SourceCounts;

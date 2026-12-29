@@ -105,6 +105,49 @@ def generate_and_validate_article_script(
         repair_status = "đạt" if prepared_content.repaired else "chưa đạt"
         print(f"   [KÊNH {id_tiktok}] 🔧 Đã sửa kịch bản 1 lần: {repair_status}.")
 
+    # P0 Mandatory Scope Guard — CANNOT be overridden by manual_approval or topic_fit toggle!
+    from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope, generated_fields
+
+    post_script_scope = evaluate_domestic_life_scope(
+        channel_id=id_tiktok,
+        extra_fields=generated_fields(ai_result),
+        title=str(article_data.get("title") or ai_result.get("title_tiktok") or ""),
+        description=str(article_data.get("description") or ""),
+        body=str(source_verification_text or ""),
+        hook=str(ai_result.get("hook") or ai_result.get("selected_hook") or ""),
+        script_voice=str(ai_result.get("script_voice") or ""),
+        category=str(article_data.get("category") or ""),
+        url=str(article_url or ""),
+        source_type="article",
+        stage="pre_render",
+    )
+    if not post_script_scope.passed:
+        print(
+            f"   [KÊNH {id_tiktok}] ⛔ P0 Phạm vi đời sống ({post_script_scope.decision}): "
+            f"{post_script_scope.reason}"
+        )
+        trace_pipeline_step(
+            id_tiktok,
+            article_url,
+            "domestic_scope",
+            "scope_review" if post_script_scope.decision == "REVIEW" else "scope_rejected",
+            normalize_url_fn=normalize_article_url,
+            message=post_script_scope.reason,
+        )
+        append_article_quality_log(
+            "article",
+            id_tiktok,
+            int(ai_result.get("quality_score", 0)),
+            "scope_review" if post_script_scope.decision == "REVIEW" else "scope_rejected",
+            post_script_scope.reason,
+            **source_metadata,
+        )
+        return {
+            "status": "skipped",
+            "scope_decision": post_script_scope.to_dict(),
+            "source_metadata": source_metadata,
+        }
+
     should_make_video = ai_result.get("should_make_video", True)
     if manual_approval:
         should_make_video = True
@@ -121,166 +164,190 @@ def generate_and_validate_article_script(
         )
         return {"status": "skipped", "source_metadata": source_metadata}
 
-    prod_job_id, prod_report = save_production_job_snapshot(
-        id_tiktok, article_url, ai_result, editorial_profile
-    )
-
-    topic_fit = True  # TẠM THỜI TẮT LỌC NỘI DUNG THEO YÊU CẦU
-    if str(topic_fit).lower() == "false" or not topic_fit:
-        topic_fit_reason = ai_result.get("topic_fit_reason") or ai_result.get("skip_reason", "")
-        trace_pipeline_step(
-            id_tiktok, article_url, "topic_fit", "skipped",
-            normalize_url_fn=normalize_article_url, message=topic_fit_reason,
-        )
-        print(f"   [KÊNH {id_tiktok}] ⏭️ Bài không đúng định vị kênh → bỏ qua. {topic_fit_reason}")
-        append_article_quality_log(
-            "article", id_tiktok, int(ai_result.get("quality_score", 0)), "skip", topic_fit_reason,
-            **source_metadata,
-        )
-        return {"status": "skipped", "source_metadata": source_metadata}
-
-    if not prepared_content.report.passed:
-        validation_reason = summarize_validation(prepared_content.report)
-        print(f"   [KÊNH {id_tiktok}] ⏭️ ContentValidator không đạt → bỏ qua. {validation_reason}")
-        append_article_quality_log(
-            "article", id_tiktok, int(ai_result.get("quality_score", 0)), "skip", validation_reason,
-            **source_metadata,
-        )
-        return {"status": "failed", "source_metadata": source_metadata}
-    print(f"   [KÊNH {id_tiktok}] ✅ ContentValidator: {prepared_content.report.content_score}/100")
-
-    source_evidence_text = " ".join(
-        str(value or "") for value in (article_data.get("title"), source_verification_text)
-    )
-    trace_pipeline_step(
-        id_tiktok, article_url, "evidence_guard", "started", normalize_url_fn=normalize_article_url
-    )
-    evidence_report = guard_evidence(
-        ai_result,
-        source_type="article",
-        source_url=article_url,
-        source_text=source_evidence_text,
-        profile=editorial_profile,
-    )
-    try:
-        quality_threshold = int(os.environ.get("EDITORIAL_QUALITY_THRESHOLD", "70"))
-    except (TypeError, ValueError):
-        quality_threshold = 70
-
-    trace_pipeline_step(
-        id_tiktok, article_url, "source_rights", "started", normalize_url_fn=normalize_article_url
-    )
-    rights_report = guard_source_rights(article_data)
-    trace_pipeline_step(
-        id_tiktok,
-        article_url,
-        "source_rights",
-        "completed" if rights_report.passed else "failed",
-        normalize_url_fn=normalize_article_url,
-        message="; ".join(rights_report.errors or rights_report.warnings),
-        metadata={"status": rights_report.status},
-    )
-    trace_pipeline_step(
-        id_tiktok, article_url, "originality_guard", "started", normalize_url_fn=normalize_article_url
-    )
-    originality_report = check_prepublish_similarity(
-        ai_result,
-        source_article_text=source_evidence_text,
-        vault_db_path=DEFAULT_KNOWLEDGE_DB_PATH,
-        channel_id=id_tiktok,
-    )
-    ai_result["originality_report"] = originality_report.to_dict()
-    trace_pipeline_step(
-        id_tiktok,
-        article_url,
-        "originality_guard",
-        "completed" if originality_report.passed else "failed",
-        normalize_url_fn=normalize_article_url,
-        message=summarize_originality(originality_report),
-        metadata=originality_report.to_dict(),
-    )
-    editorial_report = evaluate_editorial_quality(
-        ai_result,
-        validation_report=prepared_content.report,
-        evidence_report=evidence_report,
-        rights_report=rights_report,
-        originality_report=originality_report,
-        threshold=quality_threshold,
-    )
-    legacy_editorial_score = max(0, min(10, int(round(editorial_report.score / 10))))
-    ai_quality_score = int(ai_result.get("quality_score", 0) or 0)
-    quality_metadata = {
-        **source_metadata,
-        "editorial_score": editorial_report.score,
-        "ai_quality_score": ai_quality_score,
-        "quality_breakdown": editorial_report.breakdown,
-        "originality_report": originality_report.to_dict(),
+    production_source = {
+        **ai_result,
+        "source_url": str(article_data.get("source_url") or article_url or ""),
+        "source_name": str(article_data.get("source_name") or "").strip(),
     }
+    prod_job_id, prod_report = save_production_job_snapshot(
+        id_tiktok, article_url, production_source, editorial_profile
+    )
 
-    if not EVIDENCE_GUARD_ENABLED:
-        print(f"   [KÊNH {id_tiktok}] ⏭️ EvidenceGuard đã tắt; tiếp tục xử lý bài báo.")
-    elif not evidence_report.passed:
-        evidence_reason = summarize_evidence(evidence_report)
-        trace_pipeline_step(
-            id_tiktok, article_url, "evidence_guard", "failed",
-            normalize_url_fn=normalize_article_url, message=evidence_reason,
-        )
-        print(f"   [KÊNH {id_tiktok}] ⏭️ EvidenceGuard không đạt → bỏ qua. {evidence_reason}")
-        append_article_quality_log(
-            "article", id_tiktok, legacy_editorial_score, "skip", evidence_reason, **quality_metadata
-        )
-        return {"status": "failed", "source_metadata": quality_metadata}
-    else:
-        print(f"   [KÊNH {id_tiktok}] ✅ EvidenceGuard: {evidence_report.score}/100")
+    def _release_orphan_job() -> None:
+        if not prod_job_id:
+            return
+        try:
+            from shared.database.maintenance import release_production_job
 
-    trace_pipeline_step(
-        id_tiktok, article_url, "evidence_guard", "completed",
-        normalize_url_fn=normalize_article_url, metadata={"score": evidence_report.score},
-    )
-    trace_pipeline_step(
-        id_tiktok, article_url, "visual_grounding", "started", normalize_url_fn=normalize_article_url
-    )
-    visual_report = guard_visual_grounding(
-        ai_result,
-        source_type="article",
-        source_text=source_evidence_text,
-    )
-    quality_metadata.update({
-        "visual_grounding_score": visual_report.score,
-        "visual_grounding": visual_report.to_dict(),
-    })
-    if not visual_report.passed:
-        visual_reason = summarize_visual_grounding(visual_report)
-        trace_pipeline_step(
-            id_tiktok, article_url, "visual_grounding", "failed",
-            normalize_url_fn=normalize_article_url, message=visual_reason,
-        )
-        print(f"   [KÊNH {id_tiktok}] ⏭️ Visual grounding không đạt → bỏ qua. {visual_reason}")
-        append_article_quality_log(
-            "article", id_tiktok, legacy_editorial_score, "skip", visual_reason, **quality_metadata
-        )
-        return {"status": "failed", "source_metadata": quality_metadata}
+            release_production_job(prod_job_id, collect_gc=False)
+        except Exception:
+            pass
 
-    trace_pipeline_step(
-        id_tiktok, article_url, "visual_grounding", "completed",
-        normalize_url_fn=normalize_article_url, metadata={"score": visual_report.score},
-    )
-    trace_pipeline_step(
-        id_tiktok, article_url, "quality_gate", "started",
-        normalize_url_fn=normalize_article_url, metadata={"score": editorial_report.score},
-    )
-    if not editorial_report.passed:
-        gate_reason = summarize_quality_gate(editorial_report)
+    try:
+        topic_fit = True  # TẠM THỜI TẮT LỌC NỘI DUNG THEO YÊU CẦU
+        if str(topic_fit).lower() == "false" or not topic_fit:
+            topic_fit_reason = ai_result.get("topic_fit_reason") or ai_result.get("skip_reason", "")
+            trace_pipeline_step(
+                id_tiktok, article_url, "topic_fit", "skipped",
+                normalize_url_fn=normalize_article_url, message=topic_fit_reason,
+            )
+            print(f"   [KÊNH {id_tiktok}] ⏭️ Bài không đúng định vị kênh → bỏ qua. {topic_fit_reason}")
+            append_article_quality_log(
+                "article", id_tiktok, int(ai_result.get("quality_score", 0)), "skip", topic_fit_reason,
+                **source_metadata,
+            )
+            _release_orphan_job()
+            return {"status": "skipped", "source_metadata": source_metadata, "prod_job_id": prod_job_id}
+
+        if not prepared_content.report.passed:
+            validation_reason = summarize_validation(prepared_content.report)
+            print(f"   [KÊNH {id_tiktok}] ⏭️ ContentValidator không đạt → bỏ qua. {validation_reason}")
+            append_article_quality_log(
+                "article", id_tiktok, int(ai_result.get("quality_score", 0)), "skip", validation_reason,
+                **source_metadata,
+            )
+            _release_orphan_job()
+            return {"status": "failed", "source_metadata": source_metadata, "prod_job_id": prod_job_id}
+        print(f"   [KÊNH {id_tiktok}] ✅ ContentValidator: {prepared_content.report.content_score}/100")
+
+        source_evidence_text = " ".join(
+            str(value or "") for value in (article_data.get("title"), source_verification_text)
+        )
         trace_pipeline_step(
-            id_tiktok, article_url, "quality_gate", "failed",
-            normalize_url_fn=normalize_article_url, message=gate_reason,
-            metadata={"score": editorial_report.score},
+            id_tiktok, article_url, "evidence_guard", "started", normalize_url_fn=normalize_article_url
         )
-        print(f"   [KÊNH {id_tiktok}] ⏭️ Editorial Quality Gate: {gate_reason}")
-        append_article_quality_log(
-            "article", id_tiktok, legacy_editorial_score, "skip", gate_reason, **quality_metadata
+        evidence_report = guard_evidence(
+            ai_result,
+            source_type="article",
+            source_url=article_url,
+            source_text=source_evidence_text,
+            profile=editorial_profile,
         )
-        return {"status": "failed", "source_metadata": quality_metadata}
+        try:
+            quality_threshold = int(os.environ.get("EDITORIAL_QUALITY_THRESHOLD", "70"))
+        except (TypeError, ValueError):
+            quality_threshold = 70
+
+        trace_pipeline_step(
+            id_tiktok, article_url, "source_rights", "started", normalize_url_fn=normalize_article_url
+        )
+        rights_report = guard_source_rights(article_data)
+        trace_pipeline_step(
+            id_tiktok,
+            article_url,
+            "source_rights",
+            "completed" if rights_report.passed else "failed",
+            normalize_url_fn=normalize_article_url,
+            message="; ".join(rights_report.errors or rights_report.warnings),
+            metadata={"status": rights_report.status},
+        )
+        trace_pipeline_step(
+            id_tiktok, article_url, "originality_guard", "started", normalize_url_fn=normalize_article_url
+        )
+        originality_report = check_prepublish_similarity(
+            ai_result,
+            source_article_text=source_evidence_text,
+            vault_db_path=DEFAULT_KNOWLEDGE_DB_PATH,
+            channel_id=id_tiktok,
+        )
+        ai_result["originality_report"] = originality_report.to_dict()
+        trace_pipeline_step(
+            id_tiktok,
+            article_url,
+            "originality_guard",
+            "completed" if originality_report.passed else "failed",
+            normalize_url_fn=normalize_article_url,
+            message=summarize_originality(originality_report),
+            metadata=originality_report.to_dict(),
+        )
+        editorial_report = evaluate_editorial_quality(
+            ai_result,
+            validation_report=prepared_content.report,
+            evidence_report=evidence_report,
+            rights_report=rights_report,
+            originality_report=originality_report,
+            threshold=quality_threshold,
+        )
+        legacy_editorial_score = max(0, min(10, int(round(editorial_report.score / 10))))
+        ai_quality_score = int(ai_result.get("quality_score", 0) or 0)
+        quality_metadata = {
+            **source_metadata,
+            "editorial_score": editorial_report.score,
+            "ai_quality_score": ai_quality_score,
+            "quality_breakdown": editorial_report.breakdown,
+            "originality_report": originality_report.to_dict(),
+        }
+
+        if not EVIDENCE_GUARD_ENABLED:
+            print(f"   [KÊNH {id_tiktok}] ⏭️ EvidenceGuard đã tắt; tiếp tục xử lý bài báo.")
+        elif not evidence_report.passed:
+            evidence_reason = summarize_evidence(evidence_report)
+            trace_pipeline_step(
+                id_tiktok, article_url, "evidence_guard", "failed",
+                normalize_url_fn=normalize_article_url, message=evidence_reason,
+            )
+            print(f"   [KÊNH {id_tiktok}] ⏭️ EvidenceGuard không đạt → bỏ qua. {evidence_reason}")
+            append_article_quality_log(
+                "article", id_tiktok, legacy_editorial_score, "skip", evidence_reason, **quality_metadata
+            )
+            _release_orphan_job()
+            return {"status": "failed", "source_metadata": quality_metadata, "prod_job_id": prod_job_id}
+        else:
+            print(f"   [KÊNH {id_tiktok}] ✅ EvidenceGuard: {evidence_report.score}/100")
+
+        trace_pipeline_step(
+            id_tiktok, article_url, "evidence_guard", "completed",
+            normalize_url_fn=normalize_article_url, metadata={"score": evidence_report.score},
+        )
+        trace_pipeline_step(
+            id_tiktok, article_url, "visual_grounding", "started", normalize_url_fn=normalize_article_url
+        )
+        visual_report = guard_visual_grounding(
+            ai_result,
+            source_type="article",
+            source_text=source_evidence_text,
+        )
+        quality_metadata.update({
+            "visual_grounding_score": visual_report.score,
+            "visual_grounding": visual_report.to_dict(),
+        })
+        if not visual_report.passed:
+            visual_reason = summarize_visual_grounding(visual_report)
+            trace_pipeline_step(
+                id_tiktok, article_url, "visual_grounding", "failed",
+                normalize_url_fn=normalize_article_url, message=visual_reason,
+            )
+            print(f"   [KÊNH {id_tiktok}] ⏭️ Visual grounding không đạt → bỏ qua. {visual_reason}")
+            append_article_quality_log(
+                "article", id_tiktok, legacy_editorial_score, "skip", visual_reason, **quality_metadata
+            )
+            _release_orphan_job()
+            return {"status": "failed", "source_metadata": quality_metadata, "prod_job_id": prod_job_id}
+
+        trace_pipeline_step(
+            id_tiktok, article_url, "visual_grounding", "completed",
+            normalize_url_fn=normalize_article_url, metadata={"score": visual_report.score},
+        )
+        trace_pipeline_step(
+            id_tiktok, article_url, "quality_gate", "started",
+            normalize_url_fn=normalize_article_url, metadata={"score": editorial_report.score},
+        )
+        if not editorial_report.passed:
+            gate_reason = summarize_quality_gate(editorial_report)
+            trace_pipeline_step(
+                id_tiktok, article_url, "quality_gate", "failed",
+                normalize_url_fn=normalize_article_url, message=gate_reason,
+                metadata={"score": editorial_report.score},
+            )
+            print(f"   [KÊNH {id_tiktok}] ⏭️ Editorial Quality Gate: {gate_reason}")
+            append_article_quality_log(
+                "article", id_tiktok, legacy_editorial_score, "skip", gate_reason, **quality_metadata
+            )
+            _release_orphan_job()
+            return {"status": "failed", "source_metadata": quality_metadata, "prod_job_id": prod_job_id}
+    except Exception:
+        _release_orphan_job()
+        raise
 
     trace_pipeline_step(
         id_tiktok, article_url, "quality_gate", "completed",

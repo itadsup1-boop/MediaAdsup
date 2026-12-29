@@ -72,7 +72,11 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(_
 sys.path.insert(0, PROJECT_ROOT)
 from shared.core.experiment_manager import apply_experiment_metadata
 from shared.core.prompt_builder import build_prompt, resolve_prompt_experiment
-from shared.core.chatgpt_logger import prune_chatgpt_logs, save_chatgpt_log
+from shared.core.chatgpt_logger import (
+    is_chatgpt_debug_files_enabled,
+    prune_chatgpt_logs,
+    save_chatgpt_log,
+)
 from apps.creator_facebook.facebook_pipeline.hook_mode import (
     build_hook_prompt,
     build_low_data_fallback_prompt_note,
@@ -321,14 +325,17 @@ try:
 except (TypeError, ValueError):
     MAX_RATE_LIMIT_RETRIES = 3
 RESPONSE_POLL_INTERVAL_SECONDS = 1
-INCOMPLETE_RESPONSE_STUCK_SECONDS = 18
+COMPLETE_RESPONSE_STABLE_SECONDS = 3.0
+COMPLETE_JSON_STUCK_STOP_SECONDS = 25.0
+INCOMPLETE_RESPONSE_STUCK_SECONDS = 35
+ACTIVE_STREAMING_MAX_EXTRA_SECONDS = 120
 try:
     CHATGPT_RESPONSE_TIMEOUT_SECONDS = max(
         60,
-        int(os.environ.get("CHATGPT_RESPONSE_TIMEOUT_SECONDS", "180")),
+        int(os.environ.get("CHATGPT_RESPONSE_TIMEOUT_SECONDS", "240")),
     )
 except (TypeError, ValueError):
-    CHATGPT_RESPONSE_TIMEOUT_SECONDS = 180
+    CHATGPT_RESPONSE_TIMEOUT_SECONDS = 240
 DIALOG_DISMISS_LABELS = ("Đã hiểu", "Got it", "OK", "Okay", "Close", "Đóng")
 CHATGPT_HOME_URL = "https://chatgpt.com/"
 UPLOAD_READY = "ready"
@@ -339,6 +346,9 @@ UPLOAD_FAILED = "failed"
 # the old selector first, but also support the current conversation-turn
 # wrappers.  The old implementation only looked for the first selector and
 # therefore treated a perfectly valid response as an empty response.
+# Không dùng '[class*="MarkdownRoot"]' trực tiếp vì một số bản UI gắn class này
+# cho cả tin nhắn người dùng (chứa JSON mẫu trong prompt), khiến bot tưởng nhầm
+# prompt là phản hồi và đóng trình duyệt sớm.
 ASSISTANT_MESSAGE_SELECTORS = (
     'div[data-message-author-role="assistant"]',
     '[data-message-author-role="assistant"]',
@@ -347,7 +357,6 @@ ASSISTANT_MESSAGE_SELECTORS = (
     '[data-testid*="conversation-turn-assistant"]',
     '[data-testid*="assistant-turn"]',
     '[data-markdown-text-style="assistant-message"]',
-    '[class*="MarkdownRoot"]',
     # Current ChatGPT fallback renderer (the HTML pasted from the browser):
     # the assistant turn is keyed as `fallback-turn-...:assistant` and the
     # actual JSON lives in its nested MarkdownRoot div.
@@ -401,26 +410,76 @@ def dismiss_rate_limit_dialog(page) -> bool:
     return is_rate_limited_text(_blocking_dialog_text(page))
 
 
-CHAT_MODE_SELECTORS = (
-    'button[class*="home-mode-toggle"][class*="col-start-1"]',
-    'button[class*="home-mode-toggle"]:has-text("Chat")',
-    'button[class*="mode-toggle"]:has-text("Chat")',
-    'button[aria-pressed]:has-text("Chat")',
-    'button:has(span:text-is("Chat"))',
-    'button:text-is("Chat")',
+PROMPT_INPUT_SELECTORS = (
+    '#prompt-textarea',
+    '[data-composer-input] .ProseMirror[contenteditable="true"]',
+    '.ProseMirror[data-composer-markdown][contenteditable="true"]',
+    'div.ProseMirror[role="textbox"][contenteditable="true"]',
+    '[data-composer-footer-responsive] [role="textbox"][contenteditable="true"]',
+    'div[role="textbox"][contenteditable="true"]',
+    '[contenteditable="true"]',
 )
+PROMPT_INPUT_SELECTOR = ", ".join(PROMPT_INPUT_SELECTORS)
 
-WORK_MODE_SELECTORS = (
-    'button[class*="home-mode-toggle"][class*="col-start-2"]',
-    'button[class*="home-mode-toggle"]:has-text("Công việc")',
-    'button[class*="home-mode-toggle"]:has-text("Work")',
-    'button[class*="mode-toggle"]:has-text("Công việc")',
-    'button[class*="mode-toggle"]:has-text("Work")',
-    'button[aria-pressed]:has-text("Công việc")',
-    'button[aria-pressed]:has-text("Work")',
-    'button:has(span:text-is("Công việc"))',
-    'button:has(span:text-is("Work"))',
-)
+
+def dismiss_cookie_banner(page) -> bool:
+    """Auto-dismiss ChatGPT's 'We use cookies' consent overlay if present."""
+    for sel in (
+        'button:has-text("Accept all")',
+        'button:has-text("Chấp nhận tất cả")',
+        'button:has-text("Reject non-essential")',
+    ):
+        try:
+            loc = page.locator(sel)
+            if loc.count() > 0 and loc.first.is_visible(timeout=250):
+                loc.first.click(timeout=1500, force=True)
+                time.sleep(0.3)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def is_chatgpt_logged_out(page) -> bool:
+    """Detect whether ChatGPT landed on the logged-out login wall."""
+    try:
+        login_loc = page.locator(
+            '[data-testid="login-button"], button:text-is("Log in"), a:text-is("Log in"), '
+            'button:text-is("Đăng nhập"), a:text-is("Đăng nhập")'
+        )
+        signup_loc = page.locator(
+            '[data-testid="signup-button"], button:has-text("Sign up"), a:has-text("Sign up"), '
+            'button:has-text("Đăng ký"), a:has-text("Đăng ký")'
+        )
+        if login_loc.count() > 0 and login_loc.first.is_visible(timeout=300):
+            if signup_loc.count() > 0 and signup_loc.first.is_visible(timeout=300):
+                return True
+        body_txt = (page.locator("body").inner_text(timeout=1500) or "").lower()
+        if "log in to get answers based on saved chats" in body_txt or "đăng nhập để nhận câu trả lời" in body_txt:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _locate_prompt_box(page):
+    """Return the first visible composer input locator (new ProseMirror composer + legacy #prompt-textarea)."""
+    for sel in PROMPT_INPUT_SELECTORS:
+        try:
+            loc = page.locator(sel)
+            cnt = loc.count()
+            if cnt == 0:
+                continue
+            for idx in range(min(cnt, 4)):
+                cand = loc.nth(idx)
+                try:
+                    if cand.is_visible(timeout=250):
+                        return cand
+                except Exception:
+                    return cand
+        except Exception:
+            continue
+    return page.locator(PROMPT_INPUT_SELECTOR).first
 
 
 CHAT_MODE_SELECTORS = (
@@ -478,8 +537,8 @@ def ensure_chat_mode_selected(page, timeout_seconds: float = 6.0) -> bool:
                     """() => {
                         const text = (document.body ? document.body.innerText : '') || '';
                         const isWorkHeadline = text.includes('What should we work on?');
-                        const promptArea = document.querySelector('#prompt-textarea');
-                        const placeholder = promptArea ? (promptArea.getAttribute('placeholder') || '') : '';
+                        const promptArea = document.querySelector('#prompt-textarea, [data-composer-input] .ProseMirror[contenteditable="true"], .ProseMirror[data-composer-markdown][contenteditable="true"], div.ProseMirror[role="textbox"][contenteditable="true"]');
+                        const placeholder = promptArea ? (promptArea.getAttribute('placeholder') || promptArea.getAttribute('aria-label') || '') : '';
                         const isWorkPlaceholder = placeholder.toLowerCase().includes('work with chatgpt');
 
                         const allButtons = Array.from(document.querySelectorAll('button, [role="tab"], [role="radio"]'));
@@ -581,8 +640,8 @@ def ensure_chat_mode_selected(page, timeout_seconds: float = 6.0) -> bool:
                     verify = page.evaluate(
                         """() => {
                             const text = (document.body ? document.body.innerText : '') || '';
-                            const promptArea = document.querySelector('#prompt-textarea');
-                            const placeholder = promptArea ? (promptArea.getAttribute('placeholder') || '') : '';
+                            const promptArea = document.querySelector('#prompt-textarea, [data-composer-input] .ProseMirror[contenteditable="true"], .ProseMirror[data-composer-markdown][contenteditable="true"], div.ProseMirror[role="textbox"][contenteditable="true"]');
+                            const placeholder = promptArea ? (promptArea.getAttribute('placeholder') || promptArea.getAttribute('aria-label') || '') : '';
                             return text.includes('What should we work on?') || placeholder.toLowerCase().includes('work with chatgpt');
                         }"""
                     )
@@ -635,7 +694,7 @@ def get_chatgpt_profile_label(profile_id: str | None = None, is_tele_bot: bool =
 
 
 def focus_prompt_box(page, timeout: int = 30000):
-    textarea = page.locator("#prompt-textarea, [contenteditable='true']").first
+    textarea = _locate_prompt_box(page)
     textarea.wait_for(state="visible", timeout=timeout)
     try:
         textarea.click(timeout=15000, force=True)
@@ -649,7 +708,7 @@ def focus_prompt_box(page, timeout: int = 30000):
 
 def _read_prompt_box_text(page) -> str:
     try:
-        prompt_box = page.locator("#prompt-textarea, [contenteditable='true']").first
+        prompt_box = _locate_prompt_box(page)
         if prompt_box.count() == 0:
             return ""
         try:
@@ -691,7 +750,7 @@ def replace_prompt_text(page, text: str):
         try:
             page.evaluate(
                 """() => {
-                    const el = document.querySelector('#prompt-textarea, [contenteditable="true"]');
+                    const el = document.querySelector('#prompt-textarea, [data-composer-input] .ProseMirror[contenteditable="true"], .ProseMirror[data-composer-markdown][contenteditable="true"], div.ProseMirror[role="textbox"][contenteditable="true"], [contenteditable="true"]');
                     if (!el) return;
                     el.focus();
                     if (el.isContentEditable) {
@@ -736,7 +795,7 @@ def replace_prompt_text(page, text: str):
 
     page.evaluate(
         """(value) => {
-            const el = document.querySelector('#prompt-textarea, [contenteditable="true"]');
+            const el = document.querySelector('#prompt-textarea, [data-composer-input] .ProseMirror[contenteditable="true"], .ProseMirror[data-composer-markdown][contenteditable="true"], div.ProseMirror[role="textbox"][contenteditable="true"], [contenteditable="true"]');
             if (!el) throw new Error('prompt textarea not found');
             el.focus();
             if (el.isContentEditable) {
@@ -768,29 +827,83 @@ def replace_prompt_text(page, text: str):
 SEND_BUTTON_SELECTORS = (
     'button[type="submit"][aria-label="Send"]',
     'button[type="submit"][aria-label="Send prompt"]',
+    'button[type="submit"][aria-label="Send message"]',
+    'button[type="submit"][aria-label="Gửi tin nhắn"]',
     'button[type="submit"][aria-label="Gửi lời nhắc"]',
     'button[type="submit"][aria-label="Gửi"]',
     '[data-testid="send-button"]',
+    '[data-testid="composer-submit-button"]',
     '#composer-submit-button',
     'button[type="submit"].size-token-button-composer',
+    '[data-composer-footer-responsive] button.bg-composer-primary:not([data-composer-voice-start])',
     'button[aria-label="Send"]',
     'button[aria-label="Send prompt"]',
+    'button[aria-label="Send message"]',
+    'button[aria-label="Gửi tin nhắn"]',
     'button[aria-label="Gửi lời nhắc"]',
     'button[aria-label="Gửi"]',
     'form button[type="submit"]',
 )
 STOP_BUTTON_SELECTOR = (
     '[data-testid="stop-button"], '
+    '[data-testid="composer-stop-button"], '
+    '[data-testid*="stop-button"], '
     'button[aria-label="Stop"], '
     'button[aria-label="Stop streaming"], '
     'button[aria-label="Stop generating"], '
-    'button[aria-label="Dừng tạo"]'
+    'button[aria-label="Stop response"], '
+    'button[aria-label*="Stop streaming" i], '
+    'button[aria-label*="Stop generating" i], '
+    'button[aria-label="Dừng tạo"], '
+    'button[aria-label="Dừng phát trực tuyến"], '
+    'button[aria-label="Dừng phản hồi"], '
+    'button[aria-label*="Dừng tạo" i], '
+    'button[aria-label*="Dừng phát" i], '
+    'button[aria-label*="Dừng phản hồi" i], '
+    'button[aria-label="Dừng"]'
 )
+
+
+def _is_assistant_generating(page) -> bool:
+    """Trả về True nếu ChatGPT vẫn đang sinh/stream phản hồi (nút Stop hoặc streaming DOM)."""
+    try:
+        stop_btn = page.locator(STOP_BUTTON_SELECTOR).first
+        if stop_btn.count() > 0 and stop_btn.is_visible(timeout=500):
+            return True
+    except Exception:
+        pass
+    try:
+        if hasattr(page, "evaluate"):
+            streaming = page.evaluate(
+                """() => {
+                    const isVisible = (el) => {
+                        if (!el) return false;
+                        const style = window.getComputedStyle(el);
+                        if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+                            return false;
+                        }
+                        const rect = el.getBoundingClientRect();
+                        return rect.width > 0 && rect.height > 0;
+                    };
+                    const streamingEls = document.querySelectorAll(
+                        '.result-streaming, [data-is-streaming="true"], [data-testid="streaming-indicator"]'
+                    );
+                    for (const el of streamingEls) {
+                        if (isVisible(el)) return true;
+                    }
+                    return false;
+                }"""
+            )
+            if streaming:
+                return True
+    except Exception:
+        pass
+    return False
 
 
 def _get_prompt_box_text_length(page) -> int:
     try:
-        prompt_box = page.locator("#prompt-textarea, [contenteditable='true']").first
+        prompt_box = _locate_prompt_box(page)
         if prompt_box.count() == 0:
             return 0
         try:
@@ -826,8 +939,10 @@ def _find_visible_send_button(page):
                 aria_disabled = str(btn.get_attribute("aria-disabled") or "").strip().lower()
                 if aria_disabled == "true":
                     continue
+                if str(btn.get_attribute("data-composer-voice-start") or "").strip().lower() == "true":
+                    continue
                 aria_label = str(btn.get_attribute("aria-label") or "").strip().lower()
-                if "stop" in aria_label or "dừng" in aria_label:
+                if any(w in aria_label for w in ("stop", "dừng", "voice", "giọng nói", "chép lời", "dictat")):
                     continue
                 return btn, sel
         except Exception:
@@ -1020,21 +1135,66 @@ def click_send_button(page, timeout_seconds: int = 90):
                 )
         time.sleep(1.5)
 
-    try:
-        debug_dir = os.path.join(APP_DIR, "data", "logs")
-        os.makedirs(debug_dir, exist_ok=True)
-        debug_path = os.path.join(debug_dir, f"chatgpt_send_failed_{int(time.time())}.png")
-        page.screenshot(path=debug_path)
-        print(f"         📸 Screenshot send failed: {debug_path}")
-    except Exception:
-        pass
+    if is_chatgpt_debug_files_enabled():
+        try:
+            debug_dir = os.path.join(APP_DIR, "data", "logs")
+            os.makedirs(debug_dir, exist_ok=True)
+            debug_path = os.path.join(debug_dir, f"chatgpt_send_failed_{int(time.time())}.png")
+            page.screenshot(path=debug_path)
+            print(f"         📸 Screenshot send failed: {debug_path}")
+        except Exception:
+            pass
 
     if last_error:
         raise RuntimeError(f"Không xác nhận được ChatGPT đã gửi prompt: {last_error}") from last_error
     raise RuntimeError("Nút Send không gửi được prompt sau khi thử click/mouse/requestSubmit/Enter")
 
 
-def wait_for_video_upload(page, video_path: str, timeout_seconds: int = 90) -> str:
+VIDEO_FILE_INPUT_SELECTORS = (
+    "form input[type='file'][accept*='video']",
+    "form input[type='file']:not([accept])",
+    "input[type='file'][accept*='video']",
+    "input[type='file']:not([accept*='image'])",
+    "form input[type='file']",
+    "input[type='file']",
+)
+
+
+def _select_video_file_input(page, attempt_index: int = 0):
+    """Chọn đúng `<input type='file'>` hỗ trợ video/file tổng quát trên ChatGPT.
+
+    ChatGPT hiện render nhiều thẻ `<input type='file'>` ẩn (trong đó thẻ đầu tiên thường
+    chỉ có `accept="image/*"`). Dùng `.first` mù quáng dễ bị React bỏ qua sự kiện upload
+    video khiến `wait_for_video_upload` treo hết 90 giây.
+    """
+    candidates = []
+    seen_keys = set()
+    for sel in VIDEO_FILE_INPUT_SELECTORS:
+        try:
+            loc = page.locator(sel)
+            cnt = loc.count()
+            if cnt <= 0:
+                continue
+            for idx in range(min(cnt, 4)):
+                cand = loc.nth(idx) if hasattr(loc, "nth") else loc.first
+                key = (sel, idx)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    candidates.append((f"{sel}[{idx}]", cand))
+        except Exception:
+            continue
+    if not candidates:
+        return None, ""
+    chosen_label, chosen_loc = candidates[attempt_index % len(candidates)]
+    return chosen_loc, chosen_label
+
+
+def wait_for_video_upload(
+    page,
+    video_path: str,
+    timeout_seconds: int = 90,
+    retry_upload_fn=None,
+) -> str:
     """Wait until ChatGPT visibly acknowledges the uploaded video.
 
     ``set_input_files`` only proves that the browser input received a local
@@ -1044,11 +1204,25 @@ def wait_for_video_upload(page, video_path: str, timeout_seconds: int = 90) -> s
     sending so the evidence gate can trust the visual analysis.
     """
     filename = os.path.basename(video_path or "").strip().lower()
-    deadline = time.time() + max(10, int(timeout_seconds))
+    stem = os.path.splitext(filename)[0]
+    short_stem = stem[:16] if len(stem) >= 12 else stem
+    start_ts = time.time()
+    deadline = start_ts + max(10, int(timeout_seconds))
+    retried_inputs = 0
     upload_error_markers = (
-        "upload failed", "failed to upload", "couldn't upload",
-        "không thể tải lên", "tải lên thất bại", "file quá lớn",
+        "upload failed",
+        "failed to upload",
+        "couldn't upload",
+        "could not upload",
+        "unable to upload",
+        "file upload limit",
+        "unsupported file",
+        "file type is not supported",
+        "không thể tải lên",
+        "tải lên thất bại",
+        "file quá lớn",
     )
+    last_state: dict = {}
 
     while time.time() < deadline:
         # The popup can appear after set_input_files(), not only on page load.
@@ -1057,43 +1231,65 @@ def wait_for_video_upload(page, video_path: str, timeout_seconds: int = 90) -> s
             return UPLOAD_RATE_LIMITED
 
         try:
-            body_text = page.locator("body").inner_text(timeout=2000).lower()
-        except Exception:
-            body_text = ""
-        if any(marker in body_text for marker in upload_error_markers):
-            return UPLOAD_FAILED
-
-        try:
             attachment_state = page.evaluate(
-                """(name) => {
-                    const nodes = Array.from(document.querySelectorAll(
+                r"""({ name, shortStem, errorMarkers }) => {
+                    const form =
+                        document.querySelector('form:has(#prompt-textarea), form:has(.ProseMirror), [data-composer-form]') ||
+                        document.querySelector('form') ||
+                        document.body;
+                    const formText = ((form && form.innerText) || '').toLowerCase();
+                    const toastText = Array.from(
+                        document.querySelectorAll('[role="alert"], [data-sonner-toast], .toast')
+                    )
+                        .map((el) => (el.innerText || el.textContent || '').toLowerCase())
+                        .join(' ');
+                    const errHaystack = `${formText} ${toastText}`;
+                    const errorHit = (errorMarkers || []).find((m) => errHaystack.includes(m)) || '';
+
+                    const scopeNodes = Array.from((form || document).querySelectorAll(
                         '[data-testid], [aria-label], [title], img, video, button, [role="button"]'
                     ));
-                    const text = (node) => [
+                    const nodeText = (node) => [
                         node.getAttribute('data-testid') || '',
                         node.getAttribute('aria-label') || '',
                         node.getAttribute('title') || '',
                         node.getAttribute('alt') || '',
                         node.textContent || '',
                     ].join(' ').toLowerCase();
-                    const named = Boolean(name) && nodes.some((node) => text(node).includes(name));
-                    const attachment = nodes.some((node) => {
-                        const value = text(node);
-                        return /remove.*(file|attachment)|attachment.*(file|video)|file.*(attached|uploaded)/.test(value);
-                    });
-                    const textUploading = /uploading|đang tải lên|processing video|đang xử lý video/.test(
-                        document.body.innerText.toLowerCase()
+
+                    const named = Boolean(name) && (
+                        formText.includes(name) ||
+                        scopeNodes.some((node) => {
+                            const v = nodeText(node);
+                            return v.includes(name) || (Boolean(shortStem) && v.includes(shortStem) && /\.(mp4|mov|mkv|webm|avi|m4v)|\bremove\b|\bxóa\b|\bgỡ\b/.test(v));
+                        })
                     );
-                    const spinnerUploading = Boolean(document.querySelector(
-                        'form [role="progressbar"], form .animate-spin, [data-testid*="upload-progress"]'
-                    ));
-                    const uploading = textUploading || spinnerUploading;
-                    return { named, attachment, uploading };
+                    const attachment = scopeNodes.some((node) => {
+                        const value = nodeText(node);
+                        return (
+                            /remove.*(file|attachment|video|\.(mp4|mov|mkv|webm|avi|m4v))/.test(value) ||
+                            /(xóa|gỡ).*(tệp|file|video|\.(mp4|mov|mkv|webm|avi|m4v))/.test(value) ||
+                            /attachment.*(file|video)|file.*(attached|uploaded)/.test(value)
+                        );
+                    });
+                    const textUploading = /uploading|đang tải lên|processing video|đang xử lý video/.test(formText) ||
+                        (Boolean(name) && formText.includes(`processing ${name}`));
+                    const spinnerCount = (form || document).querySelectorAll(
+                        '[role="progressbar"], .animate-spin, [data-testid*="upload-progress"]'
+                    ).length;
+                    const uploading = textUploading || spinnerCount > 0;
+                    return { named, attachment, uploading, spinnerCount, errorHit, toastText: toastText.slice(0, 160) };
                 }""",
-                filename,
+                {"name": filename, "shortStem": short_stem, "errorMarkers": list(upload_error_markers)},
             )
+            if isinstance(attachment_state, dict):
+                last_state = attachment_state
         except Exception:
             attachment_state = {}
+
+        if attachment_state.get("errorHit"):
+            print(f"      ❌ ChatGPT báo lỗi tải video lên ({attachment_state.get('errorHit')}).")
+            return UPLOAD_FAILED
 
         if (
             (attachment_state.get("named") or attachment_state.get("attachment"))
@@ -1101,56 +1297,39 @@ def wait_for_video_upload(page, video_path: str, timeout_seconds: int = 90) -> s
         ):
             print("      ✅ ChatGPT đã xác nhận video đính kèm.")
             return UPLOAD_READY
+
+        # Nếu đã qua 15s (hoặc 35s) mà composer vẫn hoàn toàn trống (không thấy chip,
+        # không thấy spinner), nghĩa là sự kiện `change` trên thẻ input trước đó bị rơi
+        # hoặc trúng nhầm thẻ `accept="image/*"`. Thử gắn lại trên thẻ input video tiếp theo!
+        elapsed = time.time() - start_ts
+        if (
+            retry_upload_fn is not None
+            and not attachment_state.get("named")
+            and not attachment_state.get("attachment")
+            and not attachment_state.get("uploading")
+            and ((retried_inputs == 0 and elapsed >= 15) or (retried_inputs == 1 and elapsed >= 35))
+        ):
+            retried_inputs += 1
+            try:
+                retry_upload_fn(retried_inputs)
+            except Exception:
+                pass
+
         time.sleep(2)
 
     print(
         "      ❌ ChatGPT không xác nhận video đính kèm sau "
-        f"{timeout_seconds} giây; không gửi prompt chỉ có caption."
+        f"{timeout_seconds} giây; không gửi prompt chỉ có caption. "
+        f"(state: named={last_state.get('named')}, attachment={last_state.get('attachment')}, "
+        f"uploading={last_state.get('uploading')}, spinners={last_state.get('spinnerCount')})"
     )
     return UPLOAD_FAILED
 
 
-def has_complete_json_object(value: str) -> bool:
-    """Return True only after the first JSON object has closed completely."""
+def _scan_json_objects(value: str) -> tuple[list[str], bool]:
+    """Quét mọi object JSON cấp cao nhất cân bằng dấu ngoặc và kiểm tra còn '{' mở dở ở cuối hay không."""
     text_value = str(value or "")
-    start = text_value.find("{")
-    if start < 0:
-        return False
-    depth = 0
-    in_string = False
-    escaped = False
-    for char in text_value[start:]:
-        if escaped:
-            escaped = False
-            continue
-        if char == "\\" and in_string:
-            escaped = True
-            continue
-        if char == '"':
-            in_string = not in_string
-            continue
-        if in_string:
-            continue
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return True
-    return False
-
-
-def extract_last_json_object(value: str) -> str:
-    """Return the last complete top-level JSON object visible in a page.
-
-    ChatGPT can render the answer without the usual assistant wrapper while it
-    is showing a stack of agent-activity rows. In that layout, scanning the
-    visible body is safer than depending on one CSS class, but the prompt itself
-    also contains a JSON schema. Selecting the last balanced top-level object
-    and excluding the pre-send object avoids returning that schema as a result.
-    """
-    text_value = str(value or "")
-    last_object = ""
+    objects: list[str] = []
     object_start = None
     depth = 0
     in_string = False
@@ -1179,9 +1358,45 @@ def extract_last_json_object(value: str) -> str:
         elif char == "}":
             depth -= 1
             if depth == 0:
-                last_object = text_value[object_start : index + 1].strip()
+                objects.append(text_value[object_start : index + 1].strip())
                 object_start = None
-    return last_object if has_complete_json_object(last_object) else ""
+    return objects, (object_start is not None)
+
+
+def has_complete_json_object(value: str) -> bool:
+    """Trả về True chỉ khi có ít nhất 1 JSON object đóng đủ ngoặc VÀ không còn '{' đang mở dở ở cuối."""
+    objects, has_unclosed_tail = _scan_json_objects(value)
+    return bool(objects) and not has_unclosed_tail
+
+
+def extract_last_json_object(value: str) -> str:
+    """Return the last complete top-level JSON object visible in a page.
+
+    ChatGPT can render the answer without the usual assistant wrapper while it
+    is showing a stack of agent-activity rows. In that layout, scanning the
+    visible body is safer than depending on one CSS class, but the prompt itself
+    also contains a JSON schema. Selecting the last balanced top-level object
+    and excluding the pre-send object avoids returning that schema as a result.
+    Nếu vẫn còn một object '{' đang stream dở ở cuối chuỗi thì trả về "" thay vì
+    lấy nhầm một object cũ/phụ ở phía trên.
+    """
+    objects, has_unclosed_tail = _scan_json_objects(value)
+    if has_unclosed_tail or not objects:
+        return ""
+    return objects[-1]
+
+
+def _is_generated_result_dict(data: object) -> bool:
+    if not isinstance(data, dict):
+        return False
+    return bool(
+        str(data.get("hook") or "").strip()
+        or str(data.get("selected_hook") or "").strip()
+        or str(data.get("script_voice") or "").strip()
+        or str(data.get("title_tiktok") or "").strip()
+        or str(data.get("skip_reason") or "").strip()
+        or data.get("should_make_video") is False
+    )
 
 
 def looks_like_generated_result(value: str) -> bool:
@@ -1189,16 +1404,41 @@ def looks_like_generated_result(value: str) -> bool:
     try:
         data = json.loads(value)
     except (TypeError, ValueError, json.JSONDecodeError):
-        return False
-    if not isinstance(data, dict):
-        return False
-    return bool(
-        str(data.get("hook") or "").strip()
-        or str(data.get("script_voice") or "").strip()
-        or str(data.get("title_tiktok") or "").strip()
-        or str(data.get("skip_reason") or "").strip()
-        or data.get("should_make_video") is False
-    )
+        try:
+            data = extract_json_response(value)
+        except Exception:
+            return False
+    return _is_generated_result_dict(data)
+
+
+def _is_complete_generated_response(
+    text: str,
+    *,
+    exclude_json: str = "",
+    allow_repaired: bool = False,
+) -> bool:
+    """Xác nhận text chứa phản hồi JSON hoàn chỉnh do ChatGPT sinh ra (không phải JSON mẫu trong prompt)."""
+    candidate = extract_last_json_object(text)
+    if candidate:
+        if exclude_json and candidate == exclude_json:
+            return False
+        if looks_like_generated_result(candidate):
+            return True
+    if allow_repaired and "{" in str(text or "") and "}" in str(text or ""):
+        try:
+            parsed = extract_json_response(text)
+        except Exception:
+            return False
+        if not _is_generated_result_dict(parsed):
+            return False
+        if exclude_json:
+            try:
+                if parsed == json.loads(exclude_json):
+                    return False
+            except Exception:
+                pass
+        return True
+    return False
 
 
 def scroll_chat_to_bottom(page) -> bool:
@@ -1286,29 +1526,35 @@ def read_latest_assistant_text(
                 const nodes = Array.from(document.querySelectorAll(selector));
                 if (nodes.length <= minimumCount) return {text: '', count: nodes.length};
                 const node = nodes[nodes.length - 1];
-                const candidates = [node, ...node.querySelectorAll(
-                    // The current renderer puts the real answer in this node;
-                    // activity headers such as "Analyzed/Đã phân tích" must
-                    // never be treated as the assistant response.
+                const activitySelector = '[class*="activity-header"], [data-agent-activity], [data-testid*="agent-activity"]';
+                const cleanText = (el) => {
+                    const clone = el.cloneNode(true);
+                    clone.querySelectorAll(activitySelector).forEach((bad) => bad.remove());
+                    return (clone.innerText || clone.textContent || '').trim();
+                };
+                const preferred = Array.from(node.querySelectorAll(
                     '[data-markdown-text-style="assistant-message"], '
                     'pre, code, .markdown, .prose, [class*="markdown"], '
                     '[data-testid*="response"], [data-testid*="message-content"]'
-                )];
-                const texts = candidates
-                    .filter((item) => !item.matches(
-                        '[class*="activity-header"], [data-agent-activity], '
-                        '[data-testid*="agent-activity"]'
-                    ))
-                    .map((item) => (item.innerText || item.textContent || '').trim())
-                    .filter(Boolean);
-                texts.sort((a, b) => b.length - a.length);
-                return {text: texts[0] || '', count: nodes.length};
+                ))
+                    .filter((item) => !item.matches(activitySelector) && !item.closest(activitySelector))
+                    .map((item) => cleanText(item))
+                    .filter((t) => t && t.includes('{'));
+                if (preferred.length) {
+                    preferred.sort((a, b) => b.length - a.length);
+                    return {text: preferred[0], count: nodes.length};
+                }
+                const wholeText = cleanText(node);
+                return {text: wholeText || '', count: nodes.length};
                 }""",
                     {"selector": ASSISTANT_MESSAGE_SELECTOR, "minimumCount": minimum_count},
                 )
                 text = (result or {}).get("text", "")
                 if text:
                     text = str(text).strip()
+                    candidate_json = extract_last_json_object(text)
+                    if exclude_json and candidate_json == exclude_json:
+                        text = ""
                     # A status-only activity node can say "Analyzed" or
                     # "Đã phân tích" (and may be repeated several times). It is not a
                     # script. Expected responses are JSON objects, so do not expose a
@@ -1321,6 +1567,9 @@ def read_latest_assistant_text(
             # A detached virtualized node must not skip the body fallback.
             try:
                 fallback_text = (messages.last.inner_text(timeout=3000) or "").strip()
+                candidate_json = extract_last_json_object(fallback_text)
+                if exclude_json and candidate_json == exclude_json:
+                    fallback_text = ""
                 if "{" in fallback_text and fallback_text != exclude_json:
                     return fallback_text
             except Exception:
@@ -1349,7 +1598,13 @@ def read_latest_assistant_text(
 
 
 def save_chatgpt_reader_debug(page, profile_id: str | None, attempt: int, reason: str) -> None:
-    """Persist a small local diagnostic when the UI response cannot be read."""
+    """Log reader diagnostic; only write JSON to disk when SAVE_CHATGPT_DEBUG_FILES=1."""
+    if not is_chatgpt_debug_files_enabled():
+        print(
+            f"         ⚠️ Reader debug ({reason}, attempt={attempt}, "
+            f"profile={sanitize_profile_id(profile_id) or 'general'}) — bỏ lưu file debug."
+        )
+        return
     try:
         debug_dir = os.path.join(PROJECT_ROOT, "data", "chatgpt_logs")
         os.makedirs(debug_dir, exist_ok=True)
@@ -1384,21 +1639,18 @@ def wait_for_assistant_response(
     previous_json_text: str = "",
 ) -> tuple[str, bool]:
     start = time.time()
+    hard_deadline = start + timeout_seconds + ACTIVE_STREAMING_MAX_EXTRA_SECONDS
     last_text = ""
     stable_since = None
     activity_notice_shown = False
+    extra_wait_notice_shown = False
 
-    while time.time() - start < timeout_seconds:
+    while True:
         # Detect and dismiss rate limiting while the answer is being rendered.
         if dismiss_rate_limit_dialog(page):
             return last_text, True
 
-        stop_visible = False
-        try:
-            stop_btn = page.locator(STOP_BUTTON_SELECTOR).first
-            stop_visible = stop_btn.count() > 0 and stop_btn.is_visible(timeout=1000)
-        except Exception:
-            stop_visible = False
+        stop_visible = _is_assistant_generating(page)
 
         # ChatGPT virtualizes/lazy-renders long answers. Without scrolling the
         # conversation container, inner_text() can keep returning only the
@@ -1415,7 +1667,11 @@ def wait_for_assistant_response(
         # though its text has changed.  Once generation has stopped, read the
         # newest node without the count gate as a compatibility fallback.
         if not text and not stop_visible and previous_assistant_count:
-            text = read_latest_assistant_text(page, 0)
+            text = read_latest_assistant_text(
+                page,
+                0,
+                exclude_json=previous_json_text,
+            )
 
         if not text and not activity_notice_shown:
             activity_count = assistant_activity_count(page)
@@ -1427,23 +1683,81 @@ def wait_for_assistant_response(
                 )
                 activity_notice_shown = True
 
+        now = time.time()
+        text_changed = False
         if text:
             if text != last_text:
                 last_text = text
-                stable_since = time.time()
+                stable_since = now
+                text_changed = True
 
-            # Prompt yêu cầu một JSON độc lập. Ngay khi dấu ngoặc đã cân bằng,
-            # dữ liệu cần lấy đã hoàn chỉnh; không cần chờ nội dung đứng yên
-            # thêm 10-12 giây như trước.
-            if has_complete_json_object(text):
+            stable_seconds = (now - stable_since) if stable_since is not None else 0.0
+            json_complete = _is_complete_generated_response(
+                text,
+                exclude_json=previous_json_text,
+                allow_repaired=not stop_visible,
+            )
+
+            # Chỉ kết thúc khi ChatGPT ĐÃ DỪNG sinh (nút Stop biến mất),
+            # JSON hợp lệ đã hoàn chỉnh (không còn '{' mở dở) VÀ nội dung đứng
+            # yên đủ ổn định để chắc chắn DOM đã render xong toàn bộ phản hồi.
+            if (
+                json_complete
+                and not stop_visible
+                and stable_seconds >= COMPLETE_RESPONSE_STABLE_SECONDS
+            ):
+                final_text = read_latest_assistant_text(
+                    page,
+                    previous_assistant_count,
+                    fallback_to_body=True,
+                    exclude_json=previous_json_text,
+                ) or text
+                if final_text == text:
+                    return final_text, False
+                last_text = final_text
+                stable_since = time.time()
+                time.sleep(RESPONSE_POLL_INTERVAL_SECONDS)
+                continue
+
+            # Van an toàn: nếu nút Stop bị kẹt hiển thị dù JSON hợp lệ đã hoàn
+            # chỉnh và hoàn toàn không đổi trong thời gian dài.
+            if (
+                json_complete
+                and stop_visible
+                and stable_seconds >= COMPLETE_JSON_STUCK_STOP_SECONDS
+            ):
+                print(
+                    "      ℹ️ JSON đã hoàn chỉnh và đứng yên "
+                    f"{int(stable_seconds)}s dù nút Stop còn hiển thị; tiến hành đọc kết quả.",
+                    flush=True,
+                )
                 return text, False
 
-            if not stop_visible and stable_since:
-                stable_seconds = time.time() - stable_since
+            if not stop_visible and not json_complete and stable_since is not None:
                 if stable_seconds >= INCOMPLETE_RESPONSE_STUCK_SECONDS:
-                    print("      ⚠️ Phản hồi JSON đứng yên nhưng chưa hoàn chỉnh; "
-                          "sẽ tải lại đúng chat để thử tiếp.")
+                    print(
+                        "      ⚠️ Phản hồi JSON đứng yên nhưng chưa hoàn chỉnh; "
+                        "sẽ tải lại đúng chat để thử tiếp.",
+                        flush=True,
+                    )
                     return text, False
+
+        if now - start >= timeout_seconds:
+            # Nếu ChatGPT vẫn đang tích cực trả dữ liệu (còn nút Stop hoặc chữ
+            # vừa tăng), tự động gia hạn thêm thời gian chờ thay vì đóng web giữa chừng.
+            actively_streaming = stop_visible or text_changed or (
+                stable_since is not None and (now - stable_since) < 15.0
+            )
+            if actively_streaming and now < hard_deadline:
+                if not extra_wait_notice_shown:
+                    print(
+                        "      ⏳ ChatGPT vẫn đang trả dữ liệu; tiếp tục chờ thêm "
+                        "đến khi sinh xong hoàn toàn...",
+                        flush=True,
+                    )
+                    extra_wait_notice_shown = True
+            else:
+                break
 
         time.sleep(RESPONSE_POLL_INTERVAL_SECONDS)
 
@@ -1565,9 +1879,13 @@ def extract_json_response(raw_text: str) -> dict:
     cleaned = cleaned.replace('“', '"').replace('”', '"')
     cleaned = cleaned.replace('‘', "'").replace('’', "'")
 
-    match = re.search(r'\{.*\}', cleaned, re.DOTALL)
-    if match:
-        cleaned = match.group(0)
+    last_obj = extract_last_json_object(cleaned)
+    if last_obj:
+        cleaned = last_obj
+    else:
+        match = re.search(r'\{.*\}', cleaned, re.DOTALL)
+        if match:
+            cleaned = match.group(0)
 
     sanitized = _sanitize_json_text(cleaned)
     variants = [
@@ -1910,6 +2228,7 @@ def analyze_video_with_chatgpt(
         try:
             raw_text = ""
             chat_url = CHATGPT_HOME_URL
+            previous_json_text = extract_last_json_object(full_prompt)
             for attempt in range(1, MAX_RATE_LIMIT_RETRIES + 1):
                 try:
                     page.goto(chat_url, wait_until="domcontentloaded", timeout=45000)
@@ -1918,6 +2237,7 @@ def analyze_video_with_chatgpt(
                     time.sleep(3)
                     continue
                 time.sleep(2)
+                dismiss_cookie_banner(page)
                 ensure_chat_mode_selected(page, timeout_seconds=4.0)
                 chat_url = remember_active_chat_url(page, chat_url)
 
@@ -1929,13 +2249,22 @@ def analyze_video_with_chatgpt(
                     time.sleep(RATE_LIMIT_RETRY_WAIT_SECONDS)
                     continue
 
-                # Chờ ô nhập xuất hiện
+                # Chờ ô nhập xuất hiện (hỗ trợ cả DOM mới ProseMirror data-composer-markdown và #prompt-textarea cũ)
                 try:
-                    page.wait_for_selector("#prompt-textarea, [contenteditable='true']", timeout=45000)
+                    page.wait_for_selector(PROMPT_INPUT_SELECTOR, state="visible", timeout=25000)
+                    ensure_chat_mode_selected(page, timeout_seconds=4.0)
+                    time.sleep(0.8)
                 except Exception:
-                    if page.locator("#prompt-textarea, [contenteditable='true']").count() == 0:
+                    if page.locator(PROMPT_INPUT_SELECTOR).count() == 0 or not _locate_prompt_box(page).is_visible(timeout=500):
                         if is_cloudflare_challenge(page):
                             print("      ❌ Cloudflare chặn! Cần login lại.")
+                            context.close()
+                            return None
+                        if is_chatgpt_logged_out(page):
+                            print(
+                                f"      ❌ Profile ChatGPT '{profile_label}' đang bị ĐĂNG XUẤT (hiện nút Log in / Đăng nhập)! "
+                                "Vào 'Quản lý Profile Chrome' → bấm 'Mở và đăng nhập (Chromium chuẩn)' hoặc 'Dán Cookie JSON' rồi nhân bản lại."
+                            )
                             context.close()
                             return None
                         rate_limited = dismiss_rate_limit_dialog(page)
@@ -1952,23 +2281,52 @@ def analyze_video_with_chatgpt(
                         continue
 
                 # Khi tải lại đúng chat sau một lần chờ, cuộn xuống đáy trước.
-                # Nếu ChatGPT đã hoàn tất JSON trong lúc reload thì lấy luôn,
-                # không upload và gửi trùng video thêm một lần nữa.
+                # Nếu ChatGPT vẫn đang sinh hoặc đã hoàn tất JSON trong lúc reload
+                # thì chờ/lấy luôn, không upload và gửi trùng video thêm một lần nữa.
                 if attempt > 1 and "/c/" in chat_url:
-                    existing_text = read_latest_assistant_text(page)
-                    if has_complete_json_object(existing_text):
-                        print("      ✅ Đã lấy được JSON hoàn chỉnh sau khi cuộn xuống cuối chat.")
-                        raw_text = existing_text
-                        break
+                    if _is_assistant_generating(page):
+                        print("      ⏳ ChatGPT vẫn đang trả lời trong cuộc chat này; tiếp tục chờ xong...")
+                        resumed_text, resumed_rl = wait_for_assistant_response(
+                            page,
+                            timeout_seconds=CHATGPT_RESPONSE_TIMEOUT_SECONDS,
+                            previous_assistant_count=0,
+                            previous_json_text=previous_json_text,
+                        )
+                        if not resumed_rl and _is_complete_generated_response(
+                            resumed_text,
+                            exclude_json=previous_json_text,
+                            allow_repaired=True,
+                        ):
+                            print("      ✅ Đã chờ và lấy đủ JSON sau khi tải lại chat.")
+                            raw_text = resumed_text
+                            break
+                    else:
+                        existing_text = read_latest_assistant_text(
+                            page,
+                            0,
+                            fallback_to_body=True,
+                            exclude_json=previous_json_text,
+                        )
+                        if _is_complete_generated_response(
+                            existing_text,
+                            exclude_json=previous_json_text,
+                            allow_repaired=True,
+                        ):
+                            print("      ✅ Đã lấy được JSON hoàn chỉnh sau khi cuộn xuống cuối chat.")
+                            raw_text = existing_text
+                            break
 
                 # Upload video (chỉ upload khi có file thực tế; chế độ text-only viết lại hook bỏ qua bước này)
                 if video_path and os.path.exists(video_path):
                     print("      📎 Upload video...")
-                    file_input = page.locator("input[type='file']")
-                    try:
-                        if file_input.count() == 0:
+                    def _attach_video_via_input(candidate_idx: int = 0) -> None:
+                        file_input, _input_label = _select_video_file_input(page, attempt_index=candidate_idx)
+                        if file_input is None:
                             raise RuntimeError("Không tìm thấy nút upload file")
-                        file_input.first.set_input_files(video_path)
+                        file_input.set_input_files(video_path)
+
+                    try:
+                        _attach_video_via_input(attempt - 1)
                     except Exception as upload_start_error:
                         chat_url = remember_active_chat_url(page, chat_url)
                         rate_limited = dismiss_rate_limit_dialog(page)
@@ -1984,23 +2342,28 @@ def analyze_video_with_chatgpt(
                         )
                         continue
 
-                    upload_status = wait_for_video_upload(page, video_path)
+                    upload_status = wait_for_video_upload(
+                        page,
+                        video_path,
+                        retry_upload_fn=lambda retry_idx: _attach_video_via_input((attempt - 1) + retry_idx),
+                    )
                     chat_url = remember_active_chat_url(page, chat_url)
                     if upload_status != UPLOAD_READY:
                         if upload_status == UPLOAD_RATE_LIMITED:
                             print(f"      ⏳ ChatGPT báo 'Too many requests' trong lúc upload "
                                   f"(lần {attempt}/{MAX_RATE_LIMIT_RETRIES}); đã bấm Got it.")
                         else:
-                            try:
-                                debug_dir = os.path.join(APP_DIR, "data", "logs")
-                                os.makedirs(debug_dir, exist_ok=True)
-                                debug_path = os.path.join(
-                                    debug_dir, f"chatgpt_upload_failed_{int(time.time())}.png"
-                                )
-                                page.screenshot(path=debug_path)
-                                print(f"         📸 Screenshot upload: {debug_path}")
-                            except Exception:
-                                pass
+                            if is_chatgpt_debug_files_enabled():
+                                try:
+                                    debug_dir = os.path.join(APP_DIR, "data", "logs")
+                                    os.makedirs(debug_dir, exist_ok=True)
+                                    debug_path = os.path.join(
+                                        debug_dir, f"chatgpt_upload_failed_{int(time.time())}.png"
+                                    )
+                                    page.screenshot(path=debug_path)
+                                    print(f"         📸 Screenshot upload: {debug_path}")
+                                except Exception:
+                                    pass
                             print("      🔄 Upload chưa thành công; sẽ tải lại đúng cuộc chat hiện tại.")
                         time.sleep(
                             RATE_LIMIT_RETRY_WAIT_SECONDS
@@ -2043,9 +2406,7 @@ def analyze_video_with_chatgpt(
                     # otherwise the body fallback could mistake the prompt's
                     # example JSON for ChatGPT's answer.
                     try:
-                        prompt_box = page.locator(
-                            "#prompt-textarea, [contenteditable='true']"
-                        ).first
+                        prompt_box = _locate_prompt_box(page)
                         prompt_value = ""
                         try:
                             prompt_value = prompt_box.input_value(timeout=1000) or ""
@@ -2104,13 +2465,17 @@ def analyze_video_with_chatgpt(
                     )
                     continue
 
-                if not has_complete_json_object(raw_text):
+                if not _is_complete_generated_response(
+                    raw_text,
+                    exclude_json=previous_json_text,
+                    allow_repaired=True,
+                ):
                     rate_limited = dismiss_rate_limit_dialog(page)
                     if rate_limited:
                         print(f"      ⏳ JSON dở dang do 'Too many requests' "
                               f"(lần {attempt}/{MAX_RATE_LIMIT_RETRIES}); đã bấm Got it.")
                     else:
-                        print(f"      🔄 ChatGPT trả JSON chưa hoàn chỉnh "
+                        print(f"      🔄 ChatGPT trả JSON chưa hoàn chỉnh hoặc rỗng "
                               f"(lần {attempt}/{MAX_RATE_LIMIT_RETRIES}); sẽ tải lại đúng chat.")
                     time.sleep(
                         RATE_LIMIT_RETRY_WAIT_SECONDS
@@ -2177,7 +2542,8 @@ def analyze_video_with_chatgpt(
                 source_type=source_type or "facebook",
                 status="SUCCESS",
             )
-            print(f"         💾 ChatGPT Log: {log_file}")
+            if log_file:
+                print(f"         💾 ChatGPT Log: {log_file}")
 
             context.close()
             return result
@@ -2208,11 +2574,12 @@ def analyze_video_with_chatgpt(
                 status="EXCEPTION",
                 error_message=str(e),
             )
-            try:
-                page.screenshot(path=os.path.join(APP_DIR, "chatgpt_error.png"))
-                print(f"         📸 Screenshot: chatgpt_error.png")
-            except:
-                pass
+            if is_chatgpt_debug_files_enabled():
+                try:
+                    page.screenshot(path=os.path.join(APP_DIR, "chatgpt_error.png"))
+                    print(f"         📸 Screenshot: chatgpt_error.png")
+                except:
+                    pass
             context.close()
             return None
 

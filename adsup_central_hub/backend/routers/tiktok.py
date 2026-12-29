@@ -7,7 +7,8 @@ import os
 import subprocess
 import sys
 import threading
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 
 from adsup_central_hub.backend.core.auth_service import (
@@ -54,6 +55,53 @@ def get_tiktok_frame_image(image_name: str, request: Request):
             media_type = mimetypes.guess_type(image_path)[0] or "application/octet-stream"
             return FileResponse(image_path, media_type=media_type)
     return Response(status_code=404)
+
+
+@router.get("/api/tiktok/source-sample")
+def get_tiktok_source_sample(source_url: str = Query(..., min_length=1)):
+    """Return cached latest-video snapshots (intro with frame + body without frame) for a TikTok source."""
+    from adsup_central_hub.backend.services.tiktok_source_preview import get_cached_source_preview
+
+    return get_cached_source_preview(source_url)
+
+
+@router.post("/api/tiktok/source-sample/capture")
+async def capture_tiktok_source_sample(request: Request):
+    """Download the latest video from a TikTok source URL and extract intro-frame + clean-body snapshots."""
+    from adsup_central_hub.backend.services.tiktok_source_preview import capture_tiktok_source_preview
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    source_url = str(body.get("source_url") or "").strip()
+    force = bool(body.get("force", False))
+    if not source_url:
+        raise HTTPException(status_code=400, detail="Thiếu đường dẫn kênh nguồn TikTok (source_url).")
+
+    try:
+        return await run_in_threadpool(capture_tiktok_source_preview, source_url, force=force)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.get("/api/tiktok/source-sample/image/{source_key}/{slot}")
+def get_tiktok_source_sample_image(source_key: str, slot: str):
+    """Serve cached JPEG snapshot (`intro` or `clean`) for visual video framing calibration."""
+    from adsup_central_hub.backend.services.tiktok_source_preview import resolve_preview_image_path
+
+    img_path = resolve_preview_image_path(source_key, slot)
+    if img_path is None:
+        return Response(status_code=404)
+    return FileResponse(
+        str(img_path),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def read_tiktok_logs(process):

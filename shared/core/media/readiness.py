@@ -140,18 +140,30 @@ def evaluate_job_media_readiness(
         intentional = is_intentional_text_only_beat(merged)
         asset_id = str(merged.get("asset_id") or "").strip()
         asset_exists: bool | None = None
+        filter_passed: bool | None = None
         if asset_id and manifest_by_id:
             rec = manifest_by_id.get(asset_id)
             if rec is None:
                 asset_exists = False
-            elif job_dir:
-                local_rel = str(rec.get("local_path") or "")
-                full = local_rel if os.path.isabs(local_rel) else os.path.join(job_dir, local_rel)
-                asset_exists = bool(local_rel and os.path.isfile(full))
             else:
-                asset_exists = True
+                vc = rec.get("vision_check")
+                if isinstance(vc, Mapping) and (
+                    bool(vc.get("skipped"))
+                    or vc.get("verified") is False
+                    or str(vc.get("status") or "").strip().lower() == "unverified"
+                    or vc.get("passed") is False
+                ):
+                    filter_passed = False
+                    merged = dict(merged)
+                    merged["reason"] = str(merged.get("reason") or f"vision_unverified:{vc.get('reason', '')}")
+                if job_dir:
+                    local_rel = str(rec.get("local_path") or "")
+                    full = local_rel if os.path.isabs(local_rel) else os.path.join(job_dir, local_rel)
+                    asset_exists = bool(local_rel and os.path.isfile(full))
+                else:
+                    asset_exists = True
 
-        status = resolve_beat_asset_status(merged, asset_exists=asset_exists)
+        status = resolve_beat_asset_status(merged, asset_exists=asset_exists, filter_passed=filter_passed)
         requires_real = not intentional
 
         if status == "text_only_intentional":
@@ -222,8 +234,18 @@ def _infer_crop_mode(beat: Mapping[str, Any], kind: str, manifest_record: Mappin
     vp = beat.get("visual_plan")
     if isinstance(vp, Mapping) and str(vp.get("crop_mode") or "") in VALID_CROP_MODES:
         return str(vp["crop_mode"])
+    if manifest_record and str(manifest_record.get("crop_mode") or "") in VALID_CROP_MODES:
+        return str(manifest_record["crop_mode"])
     if kind in INTENTIONAL_GRAPHIC_KINDS:
         return "full_canvas_card"
+    if manifest_record:
+        w = int(manifest_record.get("width") or 0)
+        h = int(manifest_record.get("height") or 0)
+        is_video = str(manifest_record.get("media_type") or "").strip().lower() == "video"
+        if is_video and w > 0 and h > 0 and (w / float(h)) >= 1.25:
+            # Video ngang (vd camera hành trình tình huống giao thông 16:9) luôn giữ nguyên khung ngang + nền mờ
+            # để không cắt mất phương tiện đi vào từ 2 mép trái/phải.
+            return "fit_blur_bg"
     text_blob = _norm_lower(
         f"{beat.get('visual_query', '')} {(beat.get('visual_search_brief') or {}).get('subject', '') if isinstance(beat.get('visual_search_brief'), Mapping) else ''}"
     )

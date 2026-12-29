@@ -41,12 +41,12 @@ export function ArticlePipelineTab({
   onStartOnce,
 }: ArticlePipelineTabProps) {
   return (
-    <div className="grid" style={{ gridTemplateColumns: '1fr' }}>
+    <div className="hub-pipeline">
       <div className="card">
-        <h3>➕ Thêm danh mục Tin Tức mới</h3>
+        <h3>Thêm nguồn tin</h3>
         <div className="form-row" style={{ marginTop: '1rem' }}>
           <div className="form-group">
-            <label className="form-label">ID TikTok:</label>
+            <label className="form-label">Kênh TikTok</label>
             <select
               className="form-select"
               value={newSource.id_tiktok}
@@ -61,11 +61,11 @@ export function ArticlePipelineTab({
             </select>
           </div>
           <div className="form-group" style={{ flex: 1 }}>
-            <label className="form-label">URL Danh mục:</label>
+            <label className="form-label">Đường dẫn chuyên mục</label>
             <input
               type="text"
               className="form-input"
-              placeholder="VD: https://kenh14.vn/doi-song.chn"
+              placeholder="https://…"
               value={newSource.category_url}
               onChange={(e) => setNewSource({ ...newSource, category_url: e.target.value })}
             />
@@ -80,7 +80,7 @@ export function ArticlePipelineTab({
 
       <div className="card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <h3>📋 Quản lý Kênh & Nguồn Tin</h3>
+          <h3>Nguồn theo kênh</h3>
           <button className="btn btn-ghost" onClick={onRefreshSources}>
             <RefreshCw size={16} /> Làm mới
           </button>
@@ -94,8 +94,8 @@ export function ArticlePipelineTab({
           ) : uniqueChannels.length === 0 ? (
             <p style={{ color: 'var(--text-secondary)' }}>
               {isAdmin
-                ? '(Chưa có dữ liệu. Hãy bấm Làm mới hoặc kiểm tra kết nối Database.)'
-                : 'Bạn chưa có kênh riêng nào. Hãy vào mục Đăng Ký Kênh Mới để tạo kênh đầu tiên.'}
+                ? 'Chưa có nguồn tin. Chọn kênh và thêm đường dẫn chuyên mục ở trên.'
+                : 'Bạn chưa có kênh riêng nào. Hãy vào mục Quản lý kênh để tạo kênh đầu tiên.'}
             </p>
           ) : (
             uniqueChannels.map((channel) => (
@@ -147,6 +147,7 @@ export function ArticlePipelineTab({
       </div>
 
       <div className="card">
+        <h3>Nhật ký hoạt động</h3>
         <div className="controls-bar" style={{ justifyContent: 'space-between' }}>
           {!isRunning ? (
             <button
@@ -154,7 +155,7 @@ export function ArticlePipelineTab({
               style={{ padding: '0.85rem 1.75rem', fontSize: '1rem' }}
               onClick={onStart}
             >
-              <Play size={22} /> BẮT ĐẦU TỰ ĐỘNG
+              <Play size={22} /> Chạy tự động
             </button>
           ) : (
             <button
@@ -162,15 +163,16 @@ export function ArticlePipelineTab({
               style={{ padding: '0.85rem 1.75rem', fontSize: '1rem' }}
               onClick={onStop}
             >
-              <Square size={22} /> DỪNG LẠI
+              <Square size={22} /> Dừng
             </button>
           )}
           <button className="btn btn-ghost" onClick={onStartOnce}>
-            <Play size={18} /> Chạy 1 lần
+            <Play size={18} /> Chạy một lần
           </button>
         </div>
 
         <div ref={terminalRef} className="terminal" style={{ maxHeight: '300px', overflowY: 'auto' }}>
+          {!logs.length && <p>Chưa có hoạt động.</p>}
           {logs.map((log, idx) => (
             <p key={idx}>{log}</p>
           ))}

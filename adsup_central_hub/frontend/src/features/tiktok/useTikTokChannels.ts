@@ -6,7 +6,7 @@ import {
   DEFAULT_TITLE_TEXT_SETTINGS,
 } from './contentProfiles';
 
-type ChannelDraft = { url: string; limit: number };
+type ChannelDraft = { url: string; source_name: string; limit: number };
 
 type Params = {
   accounts: any[];
@@ -37,7 +37,8 @@ export function useTikTokChannels({
     const inheritedContentFrame = existingWithFrame?.render_settings?.assets?.content_frame_filename || '';
 
     const updatedChannels = [...(account.channels || []), {
-      url: newChannel.url,
+      url: newChannel.url.trim(),
+      source_name: newChannel.source_name.trim(),
       limit: newChannel.limit,
       render_settings: {
         edit_mode: 'Có Frame Full (Tiktok)',
@@ -66,9 +67,36 @@ export function useTikTokChannels({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ channels: updatedChannels })
     }).then(() => {
-      setNewChannel({ url: '', limit: 3 });
+      setNewChannel({ url: '', source_name: '', limit: 3 });
       fetchAccounts();
     });
+  };
+
+  const handleUpdateChannelSourceName = async (channelIdx: number, sourceName: string) => {
+    if (!selectedAccountId) throw new Error('Chưa chọn tài khoản TikTok đích.');
+    const cleanName = sourceName.trim();
+    if (!cleanName) throw new Error('Hãy nhập tên nguồn trước khi lưu.');
+
+    const account = accounts.find(acc => acc.tiktok_id === selectedAccountId);
+    if (!account) throw new Error('Không tìm thấy tài khoản TikTok đích.');
+
+    const updatedChannels = (account.channels || []).map((channel: any, idx: number) => (
+      idx === channelIdx ? { ...channel, source_name: cleanName } : channel
+    ));
+    const response = await fetch(`/api/tiktok/accounts/${selectedAccountId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channels: updatedChannels })
+    });
+    const data = await response.json();
+    if (!response.ok || data.status !== 'success') {
+      throw new Error(data.error || 'Không lưu được tên nguồn.');
+    }
+
+    setAccounts(prev => prev.map(acc => (
+      acc.tiktok_id === selectedAccountId ? { ...acc, channels: updatedChannels } : acc
+    )));
+    return cleanName;
   };
 
   const handleDeleteChannel = (channelIdx: number) => {
@@ -169,6 +197,64 @@ export function useTikTokChannels({
     }));
   };
 
+  const handleChannelIntroVideoSettings = (
+    channelIdx: number,
+    updates: Record<string, number | string>
+  ) => {
+    setAccounts(prev => prev.map(acc => {
+      if (acc.tiktok_id !== selectedAccountId) return acc;
+      const channels = (acc.channels || []).map((channel: any, idx: number) => {
+        if (idx !== channelIdx) return channel;
+        return {
+          ...channel,
+          render_settings: {
+            ...(channel.render_settings || {}),
+            title_settings: {
+              source_start: 2.0,
+              source_end: 5.0,
+              zoom_factor: 1.0,
+              manual_x_offset: 0,
+              manual_y_offset: 100,
+              fill_mode: 'auto',
+              ...(channel.render_settings?.title_settings || {}),
+              ...updates,
+            }
+          }
+        };
+      });
+      return { ...acc, channels };
+    }));
+  };
+
+  const handleChannelContentVideoSettings = (
+    channelIdx: number,
+    updates: Record<string, number | string>
+  ) => {
+    setAccounts(prev => prev.map(acc => {
+      if (acc.tiktok_id !== selectedAccountId) return acc;
+      const channels = (acc.channels || []).map((channel: any, idx: number) => {
+        if (idx !== channelIdx) return channel;
+        return {
+          ...channel,
+          render_settings: {
+            ...(channel.render_settings || {}),
+            content_settings: {
+              source_start: 10.0,
+              source_end: 'auto',
+              zoom_factor: 1.05,
+              manual_x_offset: 0,
+              manual_y_offset: -11,
+              fill_mode: 'auto',
+              ...(channel.render_settings?.content_settings || {}),
+              ...updates,
+            }
+          }
+        };
+      });
+      return { ...acc, channels };
+    }));
+  };
+
   const handleChannelEditMode = (
     channelIdx: number,
     editMode: 'Có Frame Full (Tiktok)' | 'Frame Intro + Gốc (Giống FB)',
@@ -217,10 +303,10 @@ export function useTikTokChannels({
       body: JSON.stringify({ channels: sanitizedChannels })
     }).then(res => res.json()).then(data => {
       if (data.status === 'success') {
-        alert(`Đã lưu bố cục và khóa tắt karaoke cho nguồn #${channelIdx + 1}.`);
+        alert(`Đã lưu bố cục Video & Chữ cho nguồn #${channelIdx + 1}.`);
         fetchAccounts();
       } else {
-        alert('Lỗi lưu bố cục chữ: ' + (data.error || 'Không rõ lỗi'));
+        alert('Lỗi lưu bố cục: ' + (data.error || 'Không rõ lỗi'));
       }
     });
   };
@@ -310,12 +396,15 @@ export function useTikTokChannels({
 
   return {
     handleAddChannel,
+    handleUpdateChannelSourceName,
     handleDeleteChannel,
     handleChannelEditMode,
     handleChannelSubtitlePosition,
     handleChannelSubtitleFontSize,
     handleChannelTitleSettings,
     handleChannelContentSettings,
+    handleChannelIntroVideoSettings,
+    handleChannelContentVideoSettings,
     handleSaveChannelRenderSettings,
     handleApplySubtitleToAllChannels,
     handleApplyTitleToAllChannels,

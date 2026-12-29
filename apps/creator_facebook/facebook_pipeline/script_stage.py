@@ -75,15 +75,20 @@ def download_dedup_and_transcribe_fb(
         return {"status": "duplicate", "dl": dl}
 
     computed_video_sig = None
-    if not source.get("is_telegram_bot") and not video.get("allow_cross_channel_broadcast"):
+    if not source.get("is_telegram_bot"):
+        # Khi đảo kênh / broadcast sang kênh khác, KHÔNG tắt chống trùng mà thu hẹp về phạm vi cùng kênh
+        # (`scope="channel"`) để đảm bảo tuyệt đối không bao giờ đăng trùng 2 video giống nhau trên 1 kênh
+        # (kể cả video trước đó lấy từ TikTok, Facebook, VNE-GO hay link YouTube khác).
+        vid_scope = "channel" if video.get("allow_cross_channel_broadcast") else "global"
         vid_dup, computed_video_sig = check_duplicate_video_vector(
             dl["path"],
             video_url=str(video.get("url") or ""),
             channel_id=get_source_target_channel(source),
+            scope=vid_scope,
         )
         if vid_dup.is_duplicate:
             print(
-                f"      ⏭️ [Chống trùng Video Vector] {vid_dup.reason} "
+                f"      ⏭️ [Chống trùng Video Vector · {vid_scope}] {vid_dup.reason} "
                 f"(trùng với video đã làm: {vid_dup.matched_url}) → Bỏ qua ngay trước khi gửi ChatGPT!"
             )
             return {"status": "duplicate", "dl": dl}
@@ -113,15 +118,15 @@ def download_dedup_and_transcribe_fb(
     caption = clean_facebook_caption(caption)
 
     whisper_transcript = ""
-    if not keep_all:
-        if video.get("pre_transcript") is not None:
-            whisper_transcript = str(video.get("pre_transcript") or "")
-            print(f"      🎙️ Dùng lại lời thoại Whisper đã bóc tách ({len(whisper_transcript.split())} từ)")
-        else:
-            print("      🎙️ Đang bóc tách lời thoại âm thanh từ video (Faster-Whisper)...")
-            whisper_transcript = extract_transcript_from_media(
-                dl["path"], model_name="base", language="vi"
-            )
+    # P0 Phạm vi bắt buộc: luôn bóc tách lời thoại gốc (kể cả chế độ keep_all) để không lọt nội dung bị loại ẩn trong tiếng gốc.
+    if video.get("pre_transcript") is not None:
+        whisper_transcript = str(video.get("pre_transcript") or "")
+        print(f"      🎙️ Dùng lại lời thoại Whisper đã bóc tách ({len(whisper_transcript.split())} từ)")
+    else:
+        print("      🎙️ Đang bóc tách lời thoại âm thanh từ video (Faster-Whisper)...")
+        whisper_transcript = extract_transcript_from_media(
+            dl["path"], model_name="base", language="vi"
+        )
 
     return {
         "status": "ok",
@@ -166,11 +171,63 @@ def analyze_and_validate_fb_script(
             intro_frame_clean_ai = not bool(mode_cfg.get("body_frame_enabled", False))
     pass_through = keep_all
     operator_instruction = source.get("extra_content", "")
+    ocr_text_val = str(video.get("ocr_text") or dl.get("ocr_text") or "").strip()
+
+    # P0 Mandatory Domestic Life Scope Gate (Pre-Render) — applies to ALL modes (including keep_all,
+    # skip_topic_filter=True, single-channel, hook_then_original, title_only, Telegram bot!)
+    from shared.core.editorial.domestic_scope import (
+        evaluate_domestic_life_scope,
+        extract_onscreen_text_from_video,
+    )
+
+    unscanned_ocr = False
+    if not ocr_text_val and dl.get("path") and os.path.isfile(str(dl.get("path"))):
+        ocr_text_val, unscanned_ocr = extract_onscreen_text_from_video(str(dl["path"]))
+
+    dl["whisper_transcript"] = whisper_transcript
+    dl["ocr_text"] = ocr_text_val
+    is_comm = str(source.get("source_type") or "").strip().lower() in {"group", "facebook_group"}
+    pre_render_scope = evaluate_domestic_life_scope(
+        channel_id=target_tiktok_id,
+        title=caption,
+        description=str(video.get("description") or ""),
+        transcript=whisper_transcript,
+        ocr_text=ocr_text_val,
+        url=str(video.get("url") or ""),
+        source_type=str(source.get("source_type") or "facebook"),
+        stage="pre_render",
+        is_community_source=is_comm,
+        verified_story=bool(video.get("verified_story", False)),
+        has_unscanned_onscreen_text=unscanned_ocr,
+    )
+    # An unverified group post can be rendered only for an explicitly enabled manual queue.
+    queue_only = (
+        is_comm and pre_render_scope.primary_category == "unverified_community_source"
+        and os.getenv("FACEBOOK_GROUP_REQUIRE_REVIEW", "false").strip().lower() in {"1", "true", "yes", "on"}
+    )
+    if not pre_render_scope.passed and not queue_only:
+        print(f"      ⛔ [P0 Phạm vi đời sống - Pre-Render] {pre_render_scope.decision}: {pre_render_scope.reason}")
+        append_fb_quality_log(
+            "facebook",
+            source.get("source_name", ""),
+            0,
+            "scope_review" if pre_render_scope.decision == "REVIEW" else "scope_rejected",
+            pre_render_scope.reason,
+            stage="pre_render_scope",
+            item_id=str(video.get("url") or ""),
+            scope_decision=pre_render_scope.to_dict(),
+        )
+        return {
+            "status": "scope_review" if pre_render_scope.decision == "REVIEW" else "skip",
+            "scope_decision": pre_render_scope.to_dict(),
+        }
+
     evidence_pack = build_social_evidence_pack(
         source_type="facebook",
         source_url=video.get("url", ""),
         caption=caption,
         transcript=whisper_transcript,
+        ocr_text=ocr_text_val,
         metadata={**video, **dl},
     )
 
@@ -266,8 +323,9 @@ def analyze_and_validate_fb_script(
         print(f"      🔧 Đã sửa kịch bản 1 lần: {repair_status}.")
 
     def _check_vector_duplicate() -> bool:
-        if pass_through or source.get("is_telegram_bot") or video.get("allow_cross_channel_broadcast"):
+        if pass_through or source.get("is_telegram_bot"):
             return False
+        story_scope = "channel" if video.get("allow_cross_channel_broadcast") else "global"
         ai_title_for_vec = (
             f"{ai_result.get('title_tiktok') or ''} | {ai_result.get('hook') or ''}"
         ).strip(" |")
@@ -281,10 +339,11 @@ def analyze_and_validate_fb_script(
             body=ai_content_for_vec,
             url=str(video.get("url") or ""),
             channel_id=target_tiktok_id,
+            scope=story_scope,
         )
         if dup_story.is_duplicate:
             dup_reason = (
-                f"Trùng nội dung Vector ({dup_story.reason}) với bài đã làm: "
+                f"Trùng nội dung Vector ({story_scope} · {dup_story.reason}) với bài đã làm: "
                 f"'{dup_story.matched_title[:65]}' ({dup_story.matched_url})"
             )
             print(f"      ⏭️ [Chống trùng Vector FB/TikTok] {dup_reason} → Bỏ qua không làm lại!")
@@ -299,7 +358,7 @@ def analyze_and_validate_fb_script(
         return False
 
     if _check_vector_duplicate():
-        return {"status": "skip"}
+        return {"status": "duplicate" if video.get("allow_cross_channel_broadcast") else "skip"}
 
     hook_fallback_active = False
 
@@ -362,17 +421,13 @@ def analyze_and_validate_fb_script(
         and not source.get("skip_topic_filter")
         and (str(topic_fit).lower() == "false" or not topic_fit)
     ):
+        # A02: NEVER switch edit mode or activate low-data fallback to bypass an explicit off-topic verdict!
         topic_fit_reason = ai_result.get("topic_fit_reason") or ai_result.get("skip_reason", "")
-        if is_low_data_reason(topic_fit_reason) and _activate_low_data_hook_fallback(topic_fit_reason):
-            if _check_vector_duplicate():
-                return {"status": "skip"}
-            should_make_video = True
-        else:
-            print(f"      ⏭️ Video không đúng định vị kênh → skip. {topic_fit_reason}")
-            append_fb_quality_log(
-                "facebook", source.get("source_name", ""), int(ai_result.get("quality_score", 0)), "skip", topic_fit_reason
-            )
-            return {"status": "skip"}
+        print(f"      ⏭️ Video không đúng định vị kênh → skip (chặn bypass bằng fallback). {topic_fit_reason}")
+        append_fb_quality_log(
+            "facebook", source.get("source_name", ""), int(ai_result.get("quality_score", 0)), "skip", topic_fit_reason
+        )
+        return {"status": "skip"}
 
     if not pass_through and (str(should_make_video).lower() == "false" or not should_make_video):
         skip_reason = ai_result.get("skip_reason", "")
@@ -509,7 +564,10 @@ def analyze_and_validate_fb_script(
         hook = title
 
     channel_force_frame = bool(source.get("force_full_frame"))
-    detected_competitor_frame = bool(ai_result.get("have_frame", False))
+    have_frame_ai = bool(ai_result.get("have_frame", False))
+    have_frame_opencv: bool | None = None
+    frame_intervals: list[list[float]] = []
+    detected_competitor_frame = have_frame_ai
     cv_frame_detected = False
     if not pass_through and not (
         channel_force_frame and not (hook_then_original or title_script or title_only)
@@ -519,7 +577,7 @@ def analyze_and_validate_fb_script(
 
             final_hf, final_end, cv_res, tag = cross_check_have_frame(
                 dl["path"],
-                ai_have_frame=detected_competitor_frame,
+                ai_have_frame=have_frame_ai,
                 ai_frame_end_sec=ai_result.get("detected_competitor_frame_end_sec"),
             )
             if tag in (
@@ -528,11 +586,24 @@ def analyze_and_validate_fb_script(
                 "kept_ai_full_duration_unconfirmed",
             ):
                 print(
-                    f"      🔄 Kiểm chéo 2 chiều (ChatGPT={detected_competitor_frame} → OpenCV={final_hf}, "
+                    f"      🔄 Kiểm chéo 2 chiều (ChatGPT={have_frame_ai} → OpenCV={final_hf}, "
                     f"tag={tag}, conf={cv_res.confidence:.2f}): {cv_res.reason}"
                 )
             detected_competitor_frame = final_hf
             cv_frame_detected = bool(cv_res.has_frame and cv_res.confidence >= 0.55)
+            have_frame_opencv = cv_frame_detected
+            raw_intervals = getattr(cv_res, "intervals", None)
+            if isinstance(raw_intervals, (list, tuple)) and raw_intervals:
+                frame_intervals = [
+                    [round(float(seg[0]), 3), round(float(seg[1]), 3)]
+                    for seg in raw_intervals
+                    if isinstance(seg, (list, tuple)) and len(seg) >= 2
+                ]
+            elif cv_frame_detected and getattr(cv_res, "frame_end_sec", None):
+                frame_intervals = [[0.0, round(float(cv_res.frame_end_sec), 3)]]
+            ai_result["have_frame_ai"] = have_frame_ai
+            ai_result["have_frame_opencv"] = have_frame_opencv
+            ai_result["frame_intervals"] = frame_intervals
             ai_result["have_frame"] = final_hf
             if final_hf:
                 ai_result["detected_competitor_frame_end_sec"] = final_end
@@ -557,6 +628,9 @@ def analyze_and_validate_fb_script(
         "script_voice": script_voice,
         "title": title,
         "have_frame": have_frame,
+        "have_frame_ai": have_frame_ai,
+        "have_frame_opencv": have_frame_opencv,
+        "frame_intervals": frame_intervals,
         "detected_competitor_frame": detected_competitor_frame,
         "cv_frame_detected": cv_frame_detected,
         "channel_force_frame": channel_force_frame,

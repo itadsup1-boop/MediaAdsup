@@ -57,9 +57,9 @@ def _resolve_target_channels(source: dict[str, Any]) -> list[str]:
 
 def _build_channel_source_dict(channel_id: str, yt_source: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
     """Build a channel-configured source dict compatible with `FBNewsPipeline._process_one_video`."""
+    from shared.core.video.edit_mode_config import resolve_channel_frame_paths
+
     ch_dir = os.path.join(PROJECT_ROOT, "assets", "channels", channel_id)
-    intro_frame = os.path.join(ch_dir, "frame_intro.png")
-    content_frame = os.path.join(ch_dir, "frame_content.png")
     font_path = os.path.join(PROJECT_ROOT, "assets", "font", "RobotoCondensed-Bold.ttf")
 
     ch_cfg: dict[str, Any] = {}
@@ -70,6 +70,10 @@ def _build_channel_source_dict(channel_id: str, yt_source: dict[str, Any], item:
                 ch_cfg = json.load(fh)
         except Exception:
             ch_cfg = {}
+
+    intro_frame, content_frame = resolve_channel_frame_paths(
+        channel_id, raw_config=ch_cfg, project_root=PROJECT_ROOT
+    )
 
     font_name = str(ch_cfg.get("text_font") or "").strip()
     if font_name:
@@ -83,15 +87,15 @@ def _build_channel_source_dict(channel_id: str, yt_source: dict[str, Any], item:
     return {
         "id": str(yt_source.get("id") or f"yt_{channel_id}"),
         "source_type": "youtube",
-        "source_name": f"YouTube · {yt_source.get('name') or item.get('channel_name') or 'Shorts'}",
+        "source_name": str(yt_source.get("name") or item.get("channel_name") or "").strip(),
         "source_url": str(item.get("url") or yt_source.get("channel_url") or ""),
         "id_tiktok": channel_id,
         "target_channels": [channel_id],
-        "sheet_type": "facebook" if str(channel_id or "").strip() == "Adsupnews" else "tong",
+        "sheet_type": "tong",
         "edit_mode": fb_edit_mode,
         "skip_topic_filter": bool(yt_source.get("skip_topic_filter", True)),
-        "title_frame_path": intro_frame if os.path.exists(intro_frame) else "",
-        "content_frame_path": content_frame if os.path.exists(content_frame) else "",
+        "title_frame_path": intro_frame,
+        "content_frame_path": content_frame,
         "font_path": font_path,
         "extra_content": "",
         "hide_chrome": False,
@@ -105,16 +109,21 @@ def resolve_auto_route_channel(
     *,
     transcript: str = "",
     use_ai: bool = False,
+    allow_single_target_bypass: bool = False,
 ) -> tuple[str, str, bool]:
     """Route a YouTube Short to the matching niche channel inside `target_channels`.
+
+    A02: Topic fit is checked BEFORE channel selection (including single-target niche
+    sources unless operator explicitly sets `allow_single_target_bypass=True`). Never
+    silently dumps an off-topic item into `clean_targets[0]`.
 
     Returns `(chosen_channel, reason, should_skip)` using `shared.core.channels.router.route_vnego_video`.
     """
     clean_targets = [str(c).strip().lstrip("@") for c in (target_channels or []) if str(c).strip()]
     if not clean_targets:
-        return "", "no_target_channels", False
-    if len(clean_targets) == 1:
-        return clean_targets[0], "single_target", False
+        return "", "no_target_channels", True
+    if len(clean_targets) == 1 and allow_single_target_bypass:
+        return clean_targets[0], "single_target_operator_exception", False
 
     from shared.core.channels.router import route_vnego_video
 
@@ -128,12 +137,12 @@ def resolve_auto_route_channel(
         use_ai=use_ai,
     )
     if decision.get("should_skip"):
-        return "", str(decision.get("reason") or "skip_ad_or_pr"), True
+        return "", str(decision.get("reason") or "skip_off_topic_or_ad"), True
 
     routed = str(decision.get("channel_id") or "").strip().lstrip("@")
     matched = next((c for c in clean_targets if c.lower() == routed.lower()), "")
     if not matched:
-        matched = next((c for c in clean_targets if c.lower() == "adsupnews"), clean_targets[0])
+        return "", str(decision.get("reason") or "no_eligible_target_channel"), True
     reason = str(decision.get("reason") or decision.get("method") or "auto_route").strip()
     return matched, reason, False
 
@@ -172,6 +181,27 @@ def preview_youtube_source(source: dict[str, Any], *, max_items: int | None = No
     for item in crawl_res["items"]:
         vid = item["video_id"]
         route_reason = ""
+        from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
+        pre_scope = evaluate_domestic_life_scope(
+            channel_id="adsup_sport" if "adsup_sport" in target_channels else "",
+            title=str(item.get("title") or ""),
+            description=str(item.get("description") or ""),
+            url=str(item.get("url") or ""),
+            source_type="youtube",
+            stage="pre_download",
+        )
+        if not pre_scope.passed:
+            preview_items.append(
+                {
+                    **item,
+                    "status": "scope_review" if pre_scope.decision == "REVIEW" else "scope_rejected",
+                    "planned_channels": [],
+                    "route_reason": pre_scope.reason,
+                    "scope_decision": pre_scope.to_dict(),
+                }
+            )
+            continue
         if dist_mode == "broadcast":
             pending_chs = [
                 ch
@@ -592,7 +622,15 @@ def run_youtube_once(
         sid: list(crawled_by_sid.get(sid, {}).get("items") or [])
         for sid in source_order
     }
+    from shared.core.runtime.production_health import note_run
+
+    def report_runs():
+        for source_plan in source_plans:
+            note_run("youtube", source_plan["sname"], stats["by_source"].get(source_plan["sid"], 0),
+                     source_plan["target_channels"][0] if len(source_plan["target_channels"]) == 1 else "")
+
     if not any(queues.values()):
+        report_runs()
         print("\nℹ️ Không tìm thấy video Shorts MỚI nào ở các nguồn đã chọn.", flush=True)
         return stats
 
@@ -638,6 +676,51 @@ def run_youtube_once(
                 continue
             if vid:
                 batch_seen_video_ids.add(vid)
+
+            # P0 Mandatory Domestic Life Scope Gate (Pre-Download) — runs for ALL dist modes,
+            # single-channel sources, skip_topic_filter=True, and keep_all!
+            from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
+
+            pre_scope = evaluate_domestic_life_scope(
+                channel_id="adsup_sport" if "adsup_sport" in target_channels else "",
+                title=title,
+                description=str(item.get("description") or ""),
+                url=str(item.get("url") or ""),
+                source_type="youtube",
+                stage="pre_download",
+            )
+            # Pre-download: block REJECT & ambiguous policy/legal cues immediately; defer sparse
+            # short-title-only items until Whisper + OCR finish, then enforce strict REJECT+REVIEW pre-render!
+            if (not pre_scope.passed) and (
+                pre_scope.decision == "REJECT"
+                or pre_scope.primary_category != "insufficient_evidence"
+            ):
+                from shared.core.quality_log import append_quality_event
+                append_quality_event("youtube", sname, 0, "scope_rejected" if pre_scope.decision == "REJECT"
+                                     else "scope_review", pre_scope.reason, item_id=item.get("url", ""),
+                                     source_type="youtube")
+                stats["skipped"] += 1
+                record_youtube_history(
+                    {
+                        "source_id": sid,
+                        "source_name": sname,
+                        "video_id": vid,
+                        "url": item["url"],
+                        "title": title,
+                        "upload_date": item.get("upload_date", ""),
+                        "duration": item.get("duration", 0),
+                        "thumbnail": item.get("thumbnail", ""),
+                        "target_channel": "",
+                        "status": "scope_review" if pre_scope.decision == "REVIEW" else "scope_rejected",
+                        "note": pre_scope.reason,
+                        "scope_decision": pre_scope.to_dict(),
+                    }
+                )
+                print(
+                    f"   ⛔ [{vid}] P0 Phạm vi đời sống ({pre_scope.decision}): {pre_scope.reason}",
+                    flush=True,
+                )
+                continue
 
             preferred_channel = ""
             route_reason = ""
@@ -718,6 +801,83 @@ def run_youtube_once(
                 # Extract Whisper transcript ONCE and reuse across all target channels (huge speed win in broadcast!)
                 print("      🎙️ Bóc tách lời thoại Whisper...", flush=True)
                 shared_transcript = extract_transcript_from_media(dl["path"], model_name="base", language="vi") or ""
+
+                # P0 Mandatory Domestic Life Scope Gate (Post-Whisper / Pre-Render) — catches hidden blocked
+                # content inside original audio or on-screen text EVEN in round_robin / broadcast / keep_all!
+                post_scope = evaluate_domestic_life_scope(
+                    channel_id="adsup_sport" if "adsup_sport" in target_channels else "",
+                    title=title,
+                    description=str(item.get("description") or ""),
+                    transcript=shared_transcript,
+                    ocr_text=str(item.get("ocr_text") or ""),
+                    url=str(item.get("url") or ""),
+                    source_type="youtube",
+                    stage="pre_render",
+                )
+                if not post_scope.passed:
+                    stats["skipped"] += 1
+                    record_youtube_history(
+                        {
+                            "source_id": sid,
+                            "source_name": sname,
+                            "video_id": vid,
+                            "url": item["url"],
+                            "title": title,
+                            "upload_date": item.get("upload_date", ""),
+                            "duration": item.get("duration", 0),
+                            "thumbnail": item.get("thumbnail", ""),
+                            "target_channel": "",
+                            "status": "scope_review" if post_scope.decision == "REVIEW" else "scope_rejected",
+                            "note": post_scope.reason,
+                            "scope_decision": post_scope.to_dict(),
+                        }
+                    )
+                    print(
+                        f"   ⛔ [{vid}] P0 Phạm vi đời sống sau Whisper ({post_scope.decision}): {post_scope.reason}",
+                        flush=True,
+                    )
+                    continue
+
+                # A02 post-Whisper topic re-check: catch vague-titled clips whose spoken transcript is off-topic
+                if dist_mode == "auto_route" and shared_transcript.strip():
+                    recheck_item = {
+                        **item,
+                        "description": f"{item.get('description', '')}\n{shared_transcript}".strip(),
+                    }
+                    recheck_ch, recheck_reason, recheck_skip = resolve_auto_route_channel(
+                        recheck_item,
+                        target_channels,
+                        use_ai=False,
+                    )
+                    if recheck_skip or not recheck_ch:
+                        stats["skipped"] += 1
+                        record_youtube_history(
+                            {
+                                "source_id": sid,
+                                "source_name": sname,
+                                "video_id": vid,
+                                "url": item["url"],
+                                "title": title,
+                                "upload_date": item.get("upload_date", ""),
+                                "duration": item.get("duration", 0),
+                                "thumbnail": item.get("thumbnail", ""),
+                                "target_channel": "",
+                                "status": "skip",
+                                "note": f"Auto-Route post-Whisper bỏ qua: {recheck_reason}",
+                            }
+                        )
+                        print(
+                            f"   ⏭️ [{vid}] Bỏ qua sau Whisper ({recheck_reason}): {title[:65]}",
+                            flush=True,
+                        )
+                        continue
+                    if recheck_ch not in channels_for_item:
+                        print(
+                            f"      🧭 [Post-Whisper] Điều chỉnh kênh {channels_for_item} → [{recheck_ch}] ({recheck_reason})",
+                            flush=True,
+                        )
+                        channels_for_item = [recheck_ch]
+
                 video_rendered_ok = False
 
                 for target_ch in channels_for_item:
@@ -824,6 +984,7 @@ def run_youtube_once(
             pass
 
     stats["by_source"] = dict(src_success_videos)
+    report_runs()
     print("\n" + "=" * 70, flush=True)
     print(
         f"🏁 [YOUTUBE SHORTS] KẾT THÚC LƯỢT | Tìm thấy: {stats['found']} | "
@@ -863,6 +1024,34 @@ def main() -> None:
         default="",
         help="Override distribution mode ('round_robin', 'broadcast', or 'auto_route')",
     )
+    parser.add_argument(
+        "--repurpose",
+        action="store_true",
+        help="Repurpose previously published YouTube Shorts to better-fit niche channels",
+    )
+    parser.add_argument(
+        "--min-age-days",
+        type=int,
+        default=0,
+        help="Minimum days since last publish before repurposing to another channel",
+    )
+    parser.add_argument(
+        "--include-general",
+        action="store_true",
+        help="Allow general/fallback viral clips to route to Adsupnews during repurpose",
+    )
+    parser.add_argument(
+        "--edit-mode",
+        type=str,
+        default="intro_frame_body_clean_ai_voice",
+        help="Edit mode for repurposed videos (default: intro_frame_body_clean_ai_voice)",
+    )
+    parser.add_argument(
+        "--video-ids",
+        type=str,
+        default="",
+        help="Comma-separated YouTube video IDs to repurpose (optional filter)",
+    )
     args = parser.parse_args()
 
     sid = args.source_id.strip() or None
@@ -877,6 +1066,22 @@ def main() -> None:
         else:
             channels_ov = [c.strip().lstrip("@") for c in raw_ch.split(",") if c.strip()]
     mode_ov = str(args.mode or "").strip().lower() or None
+
+    if args.repurpose:
+        from apps.creator_youtube.repurpose import run_youtube_repurpose
+
+        vids_ov = [v.strip() for v in str(args.video_ids or "").split(",") if v.strip()] or None
+        run_youtube_repurpose(
+            target_channels=channels_ov if channels_ov else None,
+            source_ids=sids or ([sid] if sid else None),
+            min_age_days=max(0, int(args.min_age_days or 0)),
+            strict_niche_only=not bool(args.include_general),
+            limit=limit_ov or 10,
+            edit_mode=str(args.edit_mode or "intro_frame_body_clean_ai_voice").strip(),
+            video_ids=vids_ov,
+            owner_username=owner,
+        )
+        return
 
     if args.loop and not args.once:
         interval_min = max(10, min(720, int(args.interval or 60)))

@@ -18,8 +18,10 @@ from shared.core.performance_analyzer import (
 )
 
 
+from shared.infra.paths import DATA_LEARNING_DIR
+
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-DEFAULT_EXPERIMENTS_PATH = os.path.join(PROJECT_ROOT, "data", "experiments.json")
+DEFAULT_EXPERIMENTS_PATH = str(DATA_LEARNING_DIR / "experiments.json")
 EXPERIMENT_STORE_VERSION = 2
 MIN_SAMPLE_PER_ARM = 30
 RUNNING_STATUS = "running"

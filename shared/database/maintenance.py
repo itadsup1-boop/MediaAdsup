@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import re
@@ -166,23 +167,93 @@ def cleanup_production_job_media(
     }
 
 
+def is_keep_production_jobs_enabled() -> bool:
+    """Mặc định TẮT giữ lại thư mục data/production_jobs sau khi job hoàn thành."""
+    return str(os.getenv("KEEP_PRODUCTION_JOBS", "0")).strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
+def release_production_job(
+    job_id: str,
+    *,
+    jobs_dir: Path | str | None = None,
+    force: bool = False,
+    collect_gc: bool = True,
+) -> dict[str, Any]:
+    """Giải phóng toàn bộ thư mục `data/production_jobs/<job_id>/` và ép GC sau khi xong job."""
+    clean_id = str(job_id or "").strip()
+    if not _JOB_ID_SAFE_RE.match(clean_id):
+        return {
+            "job_id": clean_id,
+            "deleted_job": False,
+            "removed_files": 0,
+            "freed_bytes": 0,
+            "freed_mb": 0.0,
+            "skipped": "invalid_job_id",
+        }
+
+    if not force and is_keep_production_jobs_enabled():
+        res = cleanup_production_job_media(clean_id, jobs_dir=jobs_dir)
+        res["deleted_job"] = False
+        if collect_gc:
+            gc.collect()
+        return res
+
+    base_dir = Path(jobs_dir) if jobs_dir is not None else PRODUCTION_JOBS_DIR
+    job_dir = base_dir / clean_id
+    if not job_dir.is_dir():
+        if collect_gc:
+            gc.collect()
+        return {
+            "job_id": clean_id,
+            "deleted_job": False,
+            "removed_files": 0,
+            "freed_bytes": 0,
+            "freed_mb": 0.0,
+            "skipped": "not_found",
+        }
+
+    freed_bytes, removed_files = _dir_size_and_count(job_dir)
+    deleted_job = False
+    try:
+        shutil.rmtree(job_dir, ignore_errors=False)
+        deleted_job = True
+    except OSError:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        deleted_job = not job_dir.exists()
+
+    if collect_gc:
+        gc.collect()
+
+    return {
+        "job_id": clean_id,
+        "deleted_job": deleted_job,
+        "removed_files": removed_files,
+        "freed_bytes": freed_bytes,
+        "freed_mb": round(freed_bytes / (1024 * 1024), 2),
+    }
+
+
 def cleanup_stale_production_jobs(
     *,
     jobs_dir: Path | str | None = None,
     max_age_days_published: float = 1.0,
     max_age_days_stale: float = 3.0,
+    delete_job_dirs: bool = False,
 ) -> dict[str, Any]:
-    """Dọn media nặng của các production job đã hoàn thành hoặc bỏ dở quá hạn (giữ nguyên toàn bộ .json)."""
+    """Dọn media nặng (hoặc xóa hẳn thư mục job khi delete_job_dirs=True) cho các production job quá hạn."""
     base_dir = Path(jobs_dir) if jobs_dir is not None else PRODUCTION_JOBS_DIR
     if not base_dir.is_dir():
-        return {"jobs_cleaned": 0, "removed_files": 0, "freed_bytes": 0, "freed_mb": 0.0}
+        return {"jobs_cleaned": 0, "deleted_jobs": 0, "removed_files": 0, "freed_bytes": 0, "freed_mb": 0.0}
 
     now = time.time()
     jobs_cleaned = 0
+    deleted_jobs = 0
     total_removed = 0
     total_freed = 0
 
-    for entry in base_dir.iterdir():
+    for entry in list(base_dir.iterdir()):
         if not entry.is_dir() or not _JOB_ID_SAFE_RE.match(entry.name):
             continue
         try:
@@ -205,14 +276,26 @@ def cleanup_stale_production_jobs(
         if not should_clean:
             continue
 
-        res = cleanup_production_job_media(entry.name, jobs_dir=base_dir)
-        if res.get("removed_files", 0) > 0:
-            jobs_cleaned += 1
-            total_removed += int(res["removed_files"])
-            total_freed += int(res["freed_bytes"])
+        if delete_job_dirs:
+            res = release_production_job(entry.name, jobs_dir=base_dir, force=True, collect_gc=False)
+            if res.get("deleted_job"):
+                deleted_jobs += 1
+                jobs_cleaned += 1
+                total_removed += int(res.get("removed_files") or 0)
+                total_freed += int(res.get("freed_bytes") or 0)
+        else:
+            res = cleanup_production_job_media(entry.name, jobs_dir=base_dir)
+            if res.get("removed_files", 0) > 0:
+                jobs_cleaned += 1
+                total_removed += int(res["removed_files"])
+                total_freed += int(res["freed_bytes"])
+
+    if delete_job_dirs and deleted_jobs > 0:
+        gc.collect()
 
     return {
         "jobs_cleaned": jobs_cleaned,
+        "deleted_jobs": deleted_jobs,
         "removed_files": total_removed,
         "freed_bytes": total_freed,
         "freed_mb": round(total_freed / (1024 * 1024), 2),
@@ -231,8 +314,9 @@ def run_storage_maintenance(
     production_jobs_dir: Path | str | None = None,
     max_age_days_published: float = 1.0,
     max_age_days_stale: float = 3.0,
+    delete_expired_production_jobs: bool | None = None,
 ) -> dict[str, Any]:
-    """Rotate oversized JSONL telemetry logs into gzip archives, checkpoint SQLite WAL DBs, and prune stale job media."""
+    """Rotate oversized JSONL telemetry logs into gzip archives, checkpoint SQLite WAL DBs, and prune stale jobs."""
     targets = jsonl_targets or (PIPELINE_EVENTS_LOG, QUALITY_LOG)
     rotations: dict[str, dict[str, Any]] = {}
     for p in targets:
@@ -254,10 +338,16 @@ def run_storage_maintenance(
         production_jobs_dir is not None or (jsonl_targets is None and sqlite_targets is None)
     )
     if should_clean_prod:
+        delete_dirs = (
+            (not is_keep_production_jobs_enabled())
+            if delete_expired_production_jobs is None
+            else bool(delete_expired_production_jobs)
+        )
         prod_cleanup = cleanup_stale_production_jobs(
             jobs_dir=production_jobs_dir,
             max_age_days_published=max_age_days_published,
             max_age_days_stale=max_age_days_stale,
+            delete_job_dirs=delete_dirs,
         )
 
     return {

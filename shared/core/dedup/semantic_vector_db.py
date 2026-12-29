@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -39,8 +40,10 @@ try:
 except Exception:
     _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
+from shared.infra.paths import SEMANTIC_VECTORS_DB, STORY_FINGERPRINTS_JSON
+
 PROJECT_ROOT = _ROOT
-DEFAULT_VECTOR_DB_PATH = os.path.join(PROJECT_ROOT, "data", "semantic_vectors.db")
+DEFAULT_VECTOR_DB_PATH = str(SEMANTIC_VECTORS_DB)
 DEFAULT_EMBEDDING_MODEL = os.environ.get("SEMANTIC_EMBEDDING_MODEL", "gemini-embedding-001")
 DEFAULT_EMBEDDING_DIM = int(os.environ.get("SEMANTIC_EMBEDDING_DIM", "768") or "768")
 DEFAULT_RETENTION_DAYS = int(os.environ.get("SEMANTIC_VECTOR_RETENTION_DAYS", "21") or "21")
@@ -81,11 +84,16 @@ def _prepare_embedding_text(title: str, body: str = "") -> str:
     return text[:1600].strip()
 
 
-def _record_key(url: str, title: str, body: str = "") -> str:
+def _norm_channel_id(channel_id: Any) -> str:
+    return str(channel_id or "").strip().lstrip("@").lower()
+
+
+def _record_key(url: str, title: str, body: str = "", channel_id: str = "") -> str:
     clean_url = str(url or "").strip()
+    norm_ch = _norm_channel_id(channel_id)
     if clean_url:
-        return clean_url
-    seed = f"{str(title or '').strip().lower()}|{str(body or '')[:200].strip().lower()}"
+        return f"{clean_url}::{norm_ch}" if norm_ch else clean_url
+    seed = f"{str(title or '').strip().lower()}|{str(body or '')[:200].strip().lower()}|{norm_ch}"
     return "hash:" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24]
 
 
@@ -127,48 +135,15 @@ def compute_gemini_embedding(
     dim: int = DEFAULT_EMBEDDING_DIM,
     timeout: int = 12,
 ) -> np.ndarray | None:
-    """Compute a L2-normalized float32 semantic embedding via Gemini API."""
-    clean = " ".join(str(text or "").split()).strip()[:1600]
-    if not clean:
-        return None
-    api_key = str(os.environ.get("GEMINI_API_KEY") or "").strip()
-    if not api_key:
-        return None
-
-    cache_key = f"{model}:{dim}:{hashlib.sha1(clean.encode('utf-8')).hexdigest()}"
-    with _EMBED_CACHE_LOCK:
-        cached = _EMBED_CACHE.get(cache_key)
-        if cached is not None:
-            _EMBED_CACHE.move_to_end(cache_key)
-            return cached
-
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:embedContent?key={api_key}"
-    payload = {
-        "model": f"models/{model}",
-        "content": {"parts": [{"text": clean}]},
-        "taskType": "SEMANTIC_SIMILARITY",
-        "outputDimensionality": int(dim),
-    }
-    try:
-        resp = requests.post(endpoint, json=payload, timeout=timeout)
-        if resp.status_code != 200:
-            return None
-        data = resp.json()
-        values = (data.get("embedding") or {}).get("values")
-        if not isinstance(values, list) or len(values) < 16:
-            return None
-        vec = np.asarray(values, dtype=np.float32)
-        norm = float(np.linalg.norm(vec))
-        if norm <= 1e-12:
-            return None
-        vec = vec / norm
-        with _EMBED_CACHE_LOCK:
-            _EMBED_CACHE[cache_key] = vec
-            if len(_EMBED_CACHE) > _EMBED_CACHE_MAX:
-                _EMBED_CACHE.popitem(last=False)
-        return vec
-    except Exception:
-        return None
+    """Compute a L2-normalized float32 semantic embedding via Gemini API (with multi-key failover)."""
+    vec, _err = compute_gemini_embedding_with_retry(
+        text,
+        model=model,
+        dim=dim,
+        timeout=timeout,
+        max_retries=1,
+    )
+    return vec
 
 
 def compute_gemini_embedding_with_retry(
@@ -180,12 +155,18 @@ def compute_gemini_embedding_with_retry(
     max_retries: int = 3,
     backoff_base: float = 0.6,
 ) -> tuple[np.ndarray | None, str]:
-    """Compute a L2-normalized Gemini embedding with bounded exponential backoff retry."""
+    """Compute a L2-normalized Gemini embedding with automatic multi-key quota failover + backoff retry."""
+    from shared.core.gemini_keys import (
+        GeminiKeyRotatableError,
+        execute_with_gemini_keys,
+        has_any_gemini_api_key,
+        is_gemini_key_rotatable_error,
+    )
+
     clean = " ".join(str(text or "").split()).strip()[:1600]
     if not clean:
         return None, "empty_text"
-    api_key = str(os.environ.get("GEMINI_API_KEY") or "").strip()
-    if not api_key:
+    if not has_any_gemini_api_key():
         return None, "missing_api_key"
 
     cache_key = f"{model}:{dim}:{hashlib.sha1(clean.encode('utf-8')).hexdigest()}"
@@ -195,44 +176,63 @@ def compute_gemini_embedding_with_retry(
             _EMBED_CACHE.move_to_end(cache_key)
             return cached, ""
 
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:embedContent?key={api_key}"
     payload = {
         "model": f"models/{model}",
         "content": {"parts": [{"text": clean}]},
         "taskType": "SEMANTIC_SIMILARITY",
         "outputDimensionality": int(dim),
     }
-    last_err = ""
     attempts = max(1, int(max_retries))
-    for attempt in range(attempts):
-        try:
-            resp = requests.post(endpoint, json=payload, timeout=timeout)
-            if resp.status_code == 200:
-                data = resp.json()
-                values = (data.get("embedding") or {}).get("values")
-                if not isinstance(values, list) or len(values) < 16:
-                    last_err = "invalid_embedding_payload"
-                else:
-                    vec = np.asarray(values, dtype=np.float32)
-                    norm = float(np.linalg.norm(vec))
-                    if norm <= 1e-12:
-                        last_err = "zero_norm_vector"
+
+    def _embed_with_key(api_key: str) -> tuple[np.ndarray | None, str]:
+        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:embedContent?key={api_key}"
+        last_err = ""
+        for attempt in range(attempts):
+            try:
+                resp = requests.post(endpoint, json=payload, timeout=timeout)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    values = (data.get("embedding") or {}).get("values")
+                    if not isinstance(values, list) or len(values) < 16:
+                        last_err = "invalid_embedding_payload"
                     else:
-                        vec = vec / norm
-                        with _EMBED_CACHE_LOCK:
-                            _EMBED_CACHE[cache_key] = vec
-                            if len(_EMBED_CACHE) > _EMBED_CACHE_MAX:
-                                _EMBED_CACHE.popitem(last=False)
-                        return vec, ""
-            else:
-                last_err = f"http_{resp.status_code}:{resp.text[:160]}"
-                if resp.status_code not in {429, 500, 502, 503, 504}:
-                    return None, last_err
-        except Exception as exc:
-            last_err = str(exc)[:200]
-        if attempt + 1 < attempts:
-            time.sleep(backoff_base * (2**attempt))
-    return None, last_err or "embedding_failed"
+                        vec = np.asarray(values, dtype=np.float32)
+                        norm = float(np.linalg.norm(vec))
+                        if norm <= 1e-12:
+                            last_err = "zero_norm_vector"
+                        else:
+                            vec = vec / norm
+                            with _EMBED_CACHE_LOCK:
+                                _EMBED_CACHE[cache_key] = vec
+                                if len(_EMBED_CACHE) > _EMBED_CACHE_MAX:
+                                    _EMBED_CACHE.popitem(last=False)
+                            return vec, ""
+                else:
+                    last_err = f"http_{resp.status_code}:{resp.text[:160]}"
+                    should_rot, reason, cd_sec = is_gemini_key_rotatable_error(
+                        resp.status_code, resp.text[:240]
+                    )
+                    if should_rot:
+                        raise GeminiKeyRotatableError(
+                            last_err,
+                            status_code=resp.status_code,
+                            reason=reason,
+                            cooldown_seconds=cd_sec,
+                        )
+                    if resp.status_code not in {500, 502, 503, 504}:
+                        return None, last_err
+            except GeminiKeyRotatableError:
+                raise
+            except Exception as exc:
+                last_err = str(exc)[:200]
+            if attempt + 1 < attempts:
+                time.sleep(backoff_base * (2**attempt))
+        return None, last_err or "embedding_failed"
+
+    try:
+        return execute_with_gemini_keys(_embed_with_key, purpose="Gemini Embedding")
+    except Exception as exc:
+        return None, str(exc)[:200]
 
 
 def compute_gemini_embeddings_batch(
@@ -245,9 +245,15 @@ def compute_gemini_embeddings_batch(
     max_retries: int = 3,
     backoff_base: float = 0.8,
 ) -> list[tuple[np.ndarray | None, str]]:
-    """Batch-compute L2-normalized Gemini embeddings via `batchEmbedContents` with retry & fallback."""
-    api_key = str(os.environ.get("GEMINI_API_KEY") or "").strip()
-    if not api_key:
+    """Batch-compute L2-normalized Gemini embeddings via `batchEmbedContents` with multi-key failover."""
+    from shared.core.gemini_keys import (
+        GeminiKeyRotatableError,
+        execute_with_gemini_keys,
+        has_any_gemini_api_key,
+        is_gemini_key_rotatable_error,
+    )
+
+    if not has_any_gemini_api_key():
         return [(None, "missing_api_key") for _ in texts]
 
     results: list[tuple[np.ndarray | None, str]] = [(None, "pending") for _ in texts]
@@ -269,7 +275,6 @@ def compute_gemini_embeddings_batch(
     if not pending_indices:
         return results
 
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents?key={api_key}"
     step = max(1, min(64, int(batch_size or 32)))
     attempts = max(1, int(max_retries))
 
@@ -286,37 +291,58 @@ def compute_gemini_embeddings_batch(
         ]
         batch_ok = False
         last_err = ""
-        for attempt in range(attempts):
-            try:
-                resp = requests.post(endpoint, json={"requests": req_items}, timeout=timeout)
-                if resp.status_code == 200:
-                    embs = resp.json().get("embeddings") or []
-                    if len(embs) == len(chunk):
-                        for (orig_idx, _clean, ck), emb_obj in zip(chunk, embs):
-                            values = (emb_obj or {}).get("values")
-                            if isinstance(values, list) and len(values) >= 16:
-                                vec = np.asarray(values, dtype=np.float32)
-                                norm = float(np.linalg.norm(vec))
-                                if norm > 1e-12:
-                                    vec = vec / norm
-                                    with _EMBED_CACHE_LOCK:
-                                        _EMBED_CACHE[ck] = vec
-                                        if len(_EMBED_CACHE) > _EMBED_CACHE_MAX:
-                                            _EMBED_CACHE.popitem(last=False)
-                                    results[orig_idx] = (vec, "")
-                                    continue
-                            results[orig_idx] = (None, "invalid_batch_item")
-                        batch_ok = True
-                        break
-                    last_err = f"batch_len_mismatch:{len(embs)}!={len(chunk)}"
-                else:
-                    last_err = f"http_{resp.status_code}:{resp.text[:160]}"
-                    if resp.status_code not in {429, 500, 502, 503, 504}:
-                        break
-            except Exception as exc:
-                last_err = str(exc)[:200]
-            if attempt + 1 < attempts:
-                time.sleep(backoff_base * (2**attempt))
+
+        def _batch_with_key(api_key: str) -> tuple[bool, str]:
+            endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents?key={api_key}"
+            err_msg = ""
+            for attempt in range(attempts):
+                try:
+                    resp = requests.post(endpoint, json={"requests": req_items}, timeout=timeout)
+                    if resp.status_code == 200:
+                        embs = resp.json().get("embeddings") or []
+                        if len(embs) == len(chunk):
+                            for (orig_idx, _clean, ck), emb_obj in zip(chunk, embs):
+                                values = (emb_obj or {}).get("values")
+                                if isinstance(values, list) and len(values) >= 16:
+                                    vec = np.asarray(values, dtype=np.float32)
+                                    norm = float(np.linalg.norm(vec))
+                                    if norm > 1e-12:
+                                        vec = vec / norm
+                                        with _EMBED_CACHE_LOCK:
+                                            _EMBED_CACHE[ck] = vec
+                                            if len(_EMBED_CACHE) > _EMBED_CACHE_MAX:
+                                                _EMBED_CACHE.popitem(last=False)
+                                        results[orig_idx] = (vec, "")
+                                        continue
+                                results[orig_idx] = (None, "invalid_batch_item")
+                            return True, ""
+                        err_msg = f"batch_len_mismatch:{len(embs)}!={len(chunk)}"
+                    else:
+                        err_msg = f"http_{resp.status_code}:{resp.text[:160]}"
+                        should_rot, reason, cd_sec = is_gemini_key_rotatable_error(
+                            resp.status_code, resp.text[:240]
+                        )
+                        if should_rot:
+                            raise GeminiKeyRotatableError(
+                                err_msg,
+                                status_code=resp.status_code,
+                                reason=reason,
+                                cooldown_seconds=cd_sec,
+                            )
+                        if resp.status_code not in {500, 502, 503, 504}:
+                            break
+                except GeminiKeyRotatableError:
+                    raise
+                except Exception as exc:
+                    err_msg = str(exc)[:200]
+                if attempt + 1 < attempts:
+                    time.sleep(backoff_base * (2**attempt))
+            return False, err_msg
+
+        try:
+            batch_ok, last_err = execute_with_gemini_keys(_batch_with_key, purpose="Gemini Batch Embedding")
+        except Exception as exc:
+            batch_ok, last_err = False, str(exc)[:200]
 
         if not batch_ok:
             for orig_idx, clean, _ck in chunk:
@@ -333,23 +359,46 @@ def compute_gemini_embeddings_batch(
 
 
 _GENERIC_SEMANTIC_ENTITIES = {
-    "viet nam", "vietnam", "viet", "nam", "ha noi", "ha_noi", "tphcm", "tp hcm",
+    "viet nam", "vietnam", "viet", "nam", "ha noi", "ha_noi", "tphcm", "tp hcm", "hcm",
     "ho chi minh", "sai gon", "da nang", "hai phong", "can tho",
     "mien bac", "mien nam", "mien trung", "bac bo", "nam bo", "trung bo",
     "dong nam a", "chau au", "chau a", "trung dong",
-    "trung quoc", "hoa ky", "my", "nhat ban", "han quoc", "thai lan",
-    "anh", "duc", "phap", "nga", "uc",
+    "trung quoc", "hoa ky", "my", "nhat ban", "han quoc", "thai lan", "an do",
+    "philippines", "indonesia", "malaysia", "singapore", "campuchia", "lao",
+    "anh", "duc", "phap", "nga", "uc", "peru", "canada", "brazil",
     "tp", "the gioi", "quoc te", "trong nuoc", "thu do", "nguoi viet",
     "nguoi", "quoc gia", "chinh phu", "nha nuoc", "bo", "tinh",
     "thanh pho", "huyen", "quan", "phuong", "xa", "duong", "pho",
+    # Cơ quan, tiền tệ, loại sản phẩm/từ phổ thông hay xuất hiện ở nhiều bài khác vụ việc
+    "usd", "vnd", "suv", "mpv", "top", "camera", "video", "clip", "news", "media",
+    "bo cong", "bo cong an", "cuc canh", "cuc canh sat", "bo y", "bo y te",
+    "so tai", "so giao thong", "ubnd", "tand", "vksnd", "csgt", "pccc", "bhxh",
+    "doanh", "nhi", "gia", "thay", "trang", "chi", "truong", "ban", "phong",
+    "quy", "thu", "thao", "khu", "kinh", "khanh", "mai", "lan", "loan", "thy", "tam",
+    # Họ/chữ lót Việt Nam & âm tiết hay bị tách lẻ
     "nguyen", "tran", "pham", "hoang", "huynh", "phan", "dang", "bui",
     "duong", "thanh", "minh", "quoc", "trung", "dong", "tay", "bac",
     "hung", "long", "quang", "thinh", "phuc", "tien", "tuan", "linh",
     "sang", "chieu", "toi", "dem", "ngay", "thang", "mua", "the", "may",
     "giang", "ninh", "binh", "hoa", "son", "hai", "van", "duc",
-    "mxh", "mxh o", "tiktok", "facebook", "youtube", "vnexpress",
-    "dantri", "dan tri", "dt360", "tuoi tre", "thanh nien", "vtv", "vov",
+    # Tên nguồn/kênh/nền tảng/hashtag tuyệt đối không phải thực thể sự kiện
+    "mxh", "mxh o", "tiktok", "tiktoker", "facebook", "youtube", "youtuber",
+    "vnexpress", "bao vnexpress", "dantri", "dan tri", "bao dan tri", "bao dantri", "dt360",
+    "tuoi tre", "bao tuoi tre", "thanh nien", "bao thanh nien", "bao lao dong",
+    "vtv", "vov", "vtv24", "vtc", "vtcnews", "cafef", "cafebiz", "kenh14", "beatvn", "yannews",
+    "tinnhanh", "theanh28", "theanh28news", "thethao247", "sportsontiktok",
+    "auto5", "j4f", "kienthuckinhte28", "thongtinkinhte", "znews", "soha",
+    "vietnamnet", "laodong", "tienphong", "short", "shorts", "reels", "viral", "trending",
+    # Chủ đề chung & mảnh tách từ địa danh lớn
+    "chi minh", "ho chi", "showbiz", "pov", "the thao", "noel", "giang sinh",
+    "ceo", "bo dao", "dao nha", "bao", "mang", "nhan",
 }
+_SOURCE_NOISE_RE = re.compile(
+    r"^(?:theanh\d*|thethao\d+|auto\d+|j4f|vtv\d*|vtc\d*|k\d+|dt\d+|24h|tinnhanh\w*|yannews\w*|"
+    r"kienthuc\w*|thongtin\w*|sportsontiktok|beatvn|kenh14|cafef|cafebiz|vnexpress|dantri|"
+    r"tuoitre|thanhnien|vietnamnet|laodong|tienphong|znews|soha|tiktok\w*|shorts?|reels?|fyp)$",
+    re.IGNORECASE,
+)
 _TRIVIAL_CALENDAR_NUMBERS = {str(n) for n in range(1, 32)} | {"2024", "2025", "2026", "2027"}
 
 
@@ -357,7 +406,7 @@ def _specific_entities(entities: set[str]) -> set[str]:
     out: set[str] = set()
     for raw in entities:
         norm = str(raw or "").strip().lower().replace("_", " ")
-        if not norm or norm in _GENERIC_SEMANTIC_ENTITIES:
+        if not norm or norm in _GENERIC_SEMANTIC_ENTITIES or _SOURCE_NOISE_RE.match(norm):
             continue
         if len(norm) < 3:
             continue
@@ -429,9 +478,12 @@ def _evaluate_semantic_pair(
     if cosine_sim >= strict_threshold:
         return True, f"ngữ nghĩa={int(cosine_sim * 100)}%"
 
-    # Tier B: Độ gần ngữ nghĩa cao (>= 0.87) + trùng thực thể đặc thù / >=2 số liệu đặc thù / Jaccard từ vựng cao (>= 0.35)
+    # Tier B: Độ gần ngữ nghĩa cao (>= 0.87) + (trùng thực thể đặc thù KÈM ngữ cảnh/số liệu hoặc cos>=0.90) / >=2 số liệu đặc thù / Jaccard từ vựng cao (>= 0.35)
+    entity_confirmed = bool(shared_entities) and (
+        cosine_sim >= 0.90 or len(shared_numbers) >= 1 or tok_overlap >= 0.14
+    )
     if cosine_sim >= corroborated_threshold and (
-        bool(shared_entities)
+        entity_confirmed
         or len(shared_numbers) >= 2
         or tok_overlap >= 0.35
     ):
@@ -503,7 +555,7 @@ def upsert_story_vector(
         return False
     vec = vec / norm
 
-    rec_key = _record_key(url, title, body)
+    rec_key = _record_key(url, title, body, channel_id=channel_id)
     ts = float(created_at if created_at is not None else time.time())
     with _DB_LOCK:
         conn = _connect(db_path)
@@ -565,6 +617,7 @@ def search_semantic_duplicate(
     tokens: Sequence[str] = (),
     db_path: str = DEFAULT_VECTOR_DB_PATH,
     retention_days: int = DEFAULT_RETENTION_DAYS,
+    retention_hours: float | None = None,
     embed_fn: Callable[[str], np.ndarray | None] | None = None,
 ) -> SemanticMatchResult:
     """Search the SQLite vector DB for a semantically duplicate story."""
@@ -578,18 +631,24 @@ def search_semantic_duplicate(
         return SemanticMatchResult(False, 0.0)
 
     clean_url = str(url or "").strip()
-    cutoff = time.time() - (max(1, retention_days) * 86400)
-    clean_channel = str(channel_id or "").strip().lower()
+    if retention_hours is not None and retention_hours > 0:
+        cutoff = time.time() - (float(retention_hours) * 3600.0)
+    else:
+        cutoff = time.time() - (max(1, retention_days) * 86400)
+    clean_channel = _norm_channel_id(channel_id)
 
     with _DB_LOCK:
         conn = _connect(db_path)
         try:
             if clean_url:
-                row = conn.execute(
-                    "SELECT title, url, channel_id, source_type FROM story_vectors WHERE url = ? AND created_at >= ? LIMIT 1",
+                url_rows = conn.execute(
+                    "SELECT title, url, channel_id, source_type FROM story_vectors WHERE url = ? AND created_at >= ?",
                     (clean_url, cutoff),
-                ).fetchone()
-                if row:
+                ).fetchall()
+                for row in url_rows:
+                    row_ch = _norm_channel_id(row[2])
+                    if scope == "channel" and clean_channel and row_ch != clean_channel:
+                        continue
                     return SemanticMatchResult(
                         is_duplicate=True,
                         similarity=1.0,
@@ -597,7 +656,11 @@ def search_semantic_duplicate(
                         matched_url=str(row[1] or ""),
                         matched_channel=str(row[2] or ""),
                         matched_source=str(row[3] or ""),
-                        reason="Trùng URL trong Vector DB ngữ nghĩa",
+                        reason=(
+                            f"Trùng URL trong Vector DB ngữ nghĩa trên kênh @{clean_channel}"
+                            if scope == "channel" and clean_channel
+                            else "Trùng URL trong Vector DB ngữ nghĩa"
+                        ),
                     )
 
             rows = conn.execute(
@@ -634,8 +697,8 @@ def search_semantic_duplicate(
     vectors: list[np.ndarray] = []
     for row in rows:
         if scope == "channel" and clean_channel:
-            row_ch = str(row[2] or "").strip().lower()
-            if row_ch and row_ch != clean_channel:
+            row_ch = _norm_channel_id(row[2])
+            if row_ch != clean_channel:
                 continue
         row_dim = int(row[8] or 0)
         blob = row[7]
@@ -732,7 +795,7 @@ def backfill_from_story_fingerprints(
     limit: int = 80,
 ) -> int:
     """Index the most recent entries from `data/story_fingerprints.json` into SQLite Vector DB."""
-    fp_path = fingerprints_path or os.path.join(PROJECT_ROOT, "data", "story_fingerprints.json")
+    fp_path = fingerprints_path or str(STORY_FINGERPRINTS_JSON)
     if not os.path.isfile(fp_path):
         return 0
     try:
@@ -757,10 +820,12 @@ def backfill_from_story_fingerprints(
     for it in recent:
         title = str(it.get("title") or "").strip()
         url = str(it.get("url") or "").strip()
+        ch_id = str(it.get("channel_id") or "")
         if not title and not url:
             continue
-        key = _record_key(url, title, "")
-        if key in existing_keys:
+        key = _record_key(url, title, "", channel_id=ch_id)
+        legacy_key = _record_key(url, title, "")
+        if key in existing_keys or legacy_key in existing_keys:
             continue
         ok = upsert_story_vector(
             title=title,

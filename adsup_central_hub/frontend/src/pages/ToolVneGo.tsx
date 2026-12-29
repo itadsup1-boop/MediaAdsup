@@ -1,3 +1,4 @@
+import ToolTabs from '../components/ui/ToolTabs';
 import { History, Sliders, Workflow } from 'lucide-react';
 import ToolPageHeader from '../components/ui/ToolPageHeader';
 import NewsVideosConfigTab from '../features/news_videos/components/NewsVideosConfigTab';
@@ -12,8 +13,8 @@ export default function ToolVneGo() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
       <ToolPageHeader
-        title="Video Của Nhà Báo"
-        description="Tổng hợp nguồn video ngắn từ các tòa soạn báo điện tử (VnExpress VNE-GO, Dân Trí DT360, Tuổi Trẻ Video...) — tự lọc video mới, chống trùng 4 lớp và phân luồng vào 6 kênh."
+        title="Video nhà báo"
+        description="Quét video theo chuyên mục và phân phối đến từng kênh."
         status={
           <span
             style={{
@@ -42,6 +43,13 @@ export default function ToolVneGo() {
         }
       />
 
+      <ToolTabs ariaLabel="Video nhà báo" activeTab={ctrl.activeTab}
+        onChange={(id)=>{ctrl.setActiveTab(id);if(id==='history')void ctrl.fetchHistory()}}
+        tabs={[
+          {id:'pipeline',label:'Sản xuất',icon:Workflow},
+          {id:'config',label:'Nguồn và phân kênh',icon:Sliders},
+          {id:'history',label:`Lịch sử (${ctrl.historyItems.length})`,icon:History},
+        ]}/>
       {/* Thanh bật/tắt nhanh nguồn báo điện tử */}
       <div
         style={{
@@ -89,45 +97,6 @@ export default function ToolVneGo() {
         <span style={{ fontSize: 12, color: '#94a3b8' }}>
           (Bấm vào từng nguồn để bật/tắt trực tiếp)
         </span>
-      </div>
-
-      {/* Tabs */}
-      <div style={{ display: 'flex', gap: 8, borderBottom: '1px solid var(--border)', paddingBottom: 8 }}>
-        {(
-          [
-            { id: 'pipeline', label: 'Pipeline & Quét thử', icon: Workflow },
-            { id: 'config', label: 'Cấu hình Chuyên mục & Phân kênh', icon: Sliders },
-            { id: 'history', label: `Lịch sử đã làm (${ctrl.historyItems.length})`, icon: History },
-          ] as const
-        ).map((t) => {
-          const Icon = t.icon;
-          const active = ctrl.activeTab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => {
-                ctrl.setActiveTab(t.id);
-                if (t.id === 'history') ctrl.fetchHistory();
-              }}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                padding: '8px 14px',
-                borderRadius: 8,
-                border: active ? '1px solid #4f46e5' : '1px solid transparent',
-                background: active ? '#eef2ff' : 'transparent',
-                color: active ? '#4338ca' : '#475569',
-                fontWeight: active ? 700 : 600,
-                fontSize: 13,
-                cursor: 'pointer',
-              }}
-            >
-              <Icon size={15} /> {t.label}
-            </button>
-          );
-        })}
       </div>
 
       {ctrl.activeTab === 'pipeline' && (

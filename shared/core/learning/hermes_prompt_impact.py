@@ -146,10 +146,12 @@ def _load_json_cached(path: Path, cache_key: str) -> Any:
 
 def _load_production_events(project_root: str) -> list[tuple[str, str, datetime]]:
     """Return cached list of (channel_norm, source_type, created_at_utc)."""
+    from shared.infra.paths import resolve_data_file
+
     root = Path(project_root)
-    ledger_path = root / "data" / "production_ledger.jsonl"
-    art_path = root / "data" / "pipeline_events.jsonl"
-    tt_path = root / "data" / "quality_log.jsonl"
+    ledger_path = resolve_data_file("logs", "production_ledger.jsonl", project_root=root)
+    art_path = resolve_data_file("logs", "pipeline_events.jsonl", project_root=root)
+    tt_path = resolve_data_file("logs", "quality_log.jsonl", project_root=root)
 
     sig = (_file_sig(ledger_path), _file_sig(art_path), _file_sig(tt_path))
     cache_key = f"prod_events::{root.resolve()}"
@@ -225,8 +227,10 @@ def _load_production_events(project_root: str) -> list[tuple[str, str, datetime]
 
 def _load_analytics_data(project_root: str) -> tuple[str, dict[str, dict[str, Any]]]:
     """Return (synced_at_vn_iso, {channel_norm: {videos, daily_metrics, followers, ...}})."""
+    from shared.infra.paths import resolve_data_file
+
     root = Path(project_root)
-    snap_path = root / "data" / "analytics_synced_snapshots.json"
+    snap_path = resolve_data_file("learning", "analytics_synced_snapshots.json", project_root=root)
     sig = _file_sig(snap_path)
     cache_key = f"analytics_data::{root.resolve()}"
     cached = _CACHE.get(cache_key)
@@ -1135,9 +1139,17 @@ def get_hermes_prompt_impact(
     win_days = VALID_WINDOWS[norm_window]
     ref_now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
 
+    from shared.infra.paths import resolve_data_file
+
     root = Path(project_root)
-    playbooks_raw = _load_json_cached(root / "data" / "ai_learning_playbooks.json", f"pb::{root.resolve()}")
-    directives_raw = _load_json_cached(root / "data" / "ai_prompt_directives.json", f"dir::{root.resolve()}")
+    playbooks_raw = _load_json_cached(
+        resolve_data_file("learning", "ai_learning_playbooks.json", project_root=root),
+        f"pb::{root.resolve()}",
+    )
+    directives_raw = _load_json_cached(
+        resolve_data_file("learning", "ai_prompt_directives.json", project_root=root),
+        f"dir::{root.resolve()}",
+    )
     prod_events = _load_production_events(project_root)
     synced_at_vn, analytics_by_ch = _load_analytics_data(project_root)
 
