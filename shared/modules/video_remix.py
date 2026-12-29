@@ -116,7 +116,7 @@ def _record_render_failure(output_filename, command, stderr, temp_dir, error_typ
         with open(local_report, "a", encoding="utf-8") as file:
             file.write(report + "\n")
 
-        persistent_dir = os.path.join(PROJECT_ROOT, "data", "render_failures")
+        persistent_dir = os.path.join(PROJECT_ROOT, "data", "logs", "render_failures")
         os.makedirs(persistent_dir, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         safe_name = os.path.splitext(os.path.basename(str(output_filename)))[0]
@@ -606,8 +606,15 @@ def create_video_from_source_video(
     if plan is not None:
         from shared.core.video.editorial_cut import render_editorial_cut
 
+        plan = dict(plan)
+        settings = override_config or {}
+        if (settings.get("_studio_edit_mode") or {}).get("delogo_enabled") is False:
+            plan["top_right_logo"] = False
+        elif "top_right_logo" in settings:
+            plan["top_right_logo"] = settings["top_right_logo"]
         return render_editorial_cut(os.path.join(TARGET_VIDEO_FOLDER, output_filename), beats, [title_audio_url, audio_url],
-                                    video=source_video_url, **plan)
+                                    video=source_video_url, channel_id=tiktok_id,
+                                    text_settings=(override_config or {}).get("_studio_edit_mode"), **plan)
     unique_session_id = str(uuid.uuid4())[:8]
     timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
 
@@ -882,6 +889,7 @@ def create_video_from_source_video(
         # alone is not a frame; this branch is entered only when the AI says
         # that an actual competitor frame/template exists.
         frame_transition_mode = False
+        force_body_brand_frame = False
         cut_time = None
         source_duration = get_media_duration(p_vid_name)
         if have_frame and source_duration > 0:
@@ -914,8 +922,17 @@ def create_video_from_source_video(
                 print(f"⚠️ TikTok OpenCV Frame Detector lỗi ({cv_err}) → dùng mốc AI")
 
             if raw_end is None or not local_t_frame_name:
-                return {"final_path": "", "review_required": True,
-                        "error": "Chưa xác định được đoạn hình sạch hoặc thiếu khung mở đầu."}
+                fallback_body_frame = local_c_frame_name or local_t_frame_name
+                if fallback_body_frame:
+                    local_c_frame_name = fallback_body_frame
+                    force_body_brand_frame = True
+                    print(
+                        "🖼️ TikTok không rõ mốc kết thúc frame đối thủ "
+                        "→ phủ Frame thương hiệu kênh cho Body để che"
+                    )
+                else:
+                    return {"final_path": "", "review_required": True,
+                            "error": "Chưa xác định được đoạn hình sạch hoặc thiếu khung mở đầu."}
             else:
                 margin_sec = 0.35 if cv_detected else 1.0
                 cut_time = min(source_duration, raw_end + margin_sec)
@@ -925,8 +942,17 @@ def create_video_from_source_video(
                     f"cắt sau +{margin_sec:.2f}s={cut_time:.3f}s/{source_duration:.3f}s"
                 )
                 if cut_time >= source_duration * (2 / 3):
-                    return {"final_path": "", "review_required": True,
-                            "error": "Frame nguồn kéo dài, cần duyệt hoặc chọn nguồn sạch."}
+                    fallback_body_frame = local_c_frame_name or local_t_frame_name
+                    if fallback_body_frame:
+                        local_c_frame_name = fallback_body_frame
+                        force_body_brand_frame = True
+                        print(
+                            f"🖼️ TikTok frame đối thủ kéo dài ({cut_time:.2f}s >= 2/3 video) "
+                            "→ phủ Frame thương hiệu kênh cho Body để che"
+                        )
+                    else:
+                        return {"final_path": "", "review_required": True,
+                                "error": "Frame nguồn kéo dài, cần duyệt hoặc chọn nguồn sạch."}
                 elif has_intro and cut_time < source_duration:
                     same_voice = False
                     try:
@@ -1029,7 +1055,7 @@ def create_video_from_source_video(
                 content_settings_goc,
                 cfg["text_content_settings"],
                 persistent_title if (studio_customized and show_body_title) else None,
-                local_c_frame_name if (studio_customized and studio_mode_cfg.get("body_frame_enabled")) else None,
+                local_c_frame_name if (force_body_brand_frame or (studio_customized and studio_mode_cfg.get("body_frame_enabled"))) else None,
                 local_c_logo_name if (studio_customized and studio_mode_cfg.get("body_logo_enabled")) else None,
                 content_logo_settings if (studio_customized and studio_mode_cfg.get("body_logo_enabled")) else {},
                 working_dir,
@@ -1400,18 +1426,19 @@ def create_video_from_source_video(
                 legacy_removed = verify_watermark_removed(final_path, logo_regions)
                 watermark_details["legacy_static_overlap"] = not legacy_removed
                 if not legacy_removed:
-                    allow_unverified = str(
-                        os.environ.get("ALLOW_UNVERIFIED_DELOGO", "0")
-                    ).strip().lower() in {"1", "true", "yes"}
-                    if allow_unverified:
-                        print(
-                            "⚠️ [ALLOW_UNVERIFIED_DELOGO=1] Vùng delogo vẫn tĩnh sau render; giữ cảnh báo để kiểm tra."
-                        )
-                    else:
+                    strict_delogo = str(
+                        os.environ.get("STRICT_DELOGO_VERIFY", "0")
+                    ).strip().lower() in {"1", "true", "yes", "on"}
+                    has_brand_overlay = bool(force_body_brand_frame or local_c_frame_name or local_c_logo_name)
+                    if strict_delogo and not has_brand_overlay:
                         watermark_still_present = True
                         watermark_details["review_required"] = True
                         print(
                             "⚠️ Vùng delogo vẫn còn dấu hiệu tĩnh sau render → đánh dấu watermark_detected=True để VideoQA chuyển REVIEW."
+                        )
+                    else:
+                        print(
+                            "ℹ️ Đã áp dụng delogo vùng logo góc trên-phải; giữ cảnh báo WATERMARK_STATIC_OVERLAP_UNCERTAIN."
                         )
 
             persisted_subtitle_path = ""

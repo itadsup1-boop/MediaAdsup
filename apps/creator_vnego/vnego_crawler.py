@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from apps.creator_vnego.config import ALL_VNEGO_CATEGORIES, VN_TZ
@@ -154,6 +154,7 @@ def crawl_vnego_feeds(
     min_duration_sec: int = 12,
     max_duration_sec: int = 240,
     max_items: int = 40,
+    is_seen_fn: Callable[[str, str, str], bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Crawl VNE-GO category feeds and return fresh video metadata dicts."""
     from playwright.sync_api import sync_playwright
@@ -206,6 +207,14 @@ def crawl_vnego_feeds(
 
                 feed_seen_vids: set[str] = set()
                 old_streak = 0
+                old_streak_limit = 8 if slug == "discover" else 6
+                consecutive_empty_steps = 0
+                feed_collected_count = 0
+                per_cat_limit = (
+                    max_items
+                    if len(selected_slugs) <= 1
+                    else max(15, max_items // min(len(selected_slugs), 3))
+                )
 
                 for scroll_idx in range(max(1, max_scrolls_per_feed)):
                     raw_articles = page.evaluate(
@@ -267,6 +276,10 @@ def crawl_vnego_feeds(
                             continue
                         seen_ids.add(dedup_key)
 
+                        art_url = art.get("url") or feed_url
+                        if is_seen_fn and is_seen_fn(vid, aid, art_url):
+                            continue
+
                         hd_m3u8, master_m3u8 = _pick_best_m3u8(
                             art.get("thumb", ""), art.get("url", ""), captured_m3u8
                         )
@@ -288,17 +301,32 @@ def crawl_vnego_feeds(
                                 "age_hours": age_hours,
                                 "is_today": is_today,
                                 "author": art.get("author", ""),
-                                "url": art.get("url") or feed_url,
+                                "url": art_url,
                                 "thumb": art.get("thumb", ""),
                                 "hd_m3u8": hd_m3u8,
                                 "master_m3u8": master_m3u8,
                                 "referer": "https://vnexpress.net/",
                             }
                         )
-                        if len(collected) >= max_items:
+                        feed_collected_count += 1
+                        if len(collected) >= max_items or feed_collected_count >= per_cat_limit:
                             break
 
-                    if len(collected) >= max_items or ((only_today or max_age_days > 0) and old_streak >= 4):
+                    if (
+                        len(collected) >= max_items
+                        or feed_collected_count >= per_cat_limit
+                        or ((only_today or max_age_days > 0) and old_streak >= old_streak_limit)
+                    ):
+                        break
+
+                    if new_in_step == 0:
+                        consecutive_empty_steps += 1
+                    else:
+                        consecutive_empty_steps = 0
+
+                    # VNE-GO Swiper often pauses mounting new cards for 1 step (e.g. step 3)
+                    # before loading the next batch on step 4; require 3 consecutive empty steps.
+                    if scroll_idx >= 2 and consecutive_empty_steps >= 3:
                         break
 
                     # Cuộn xuống video tiếp theo trong Swiper feed
@@ -308,8 +336,6 @@ def crawl_vnego_feeds(
                         page.mouse.wheel(0, 900)
                         page.wait_for_timeout(1200)
                     except Exception:
-                        break
-                    if scroll_idx >= 2 and new_in_step == 0:
                         break
 
             # Pass cuối: gắn lại m3u8 cho các video mới bắt được sau khi cuộn

@@ -39,7 +39,7 @@ def _single_instance_lock():
     tránh việc người vận hành mở nhầm hai cửa sổ bot trên cùng máy. Đây là
     advisory lock nên tự giải phóng khi tiến trình chết, không để lại PID rác.
     """
-    lock_dir = os.path.join(PROJECT_ROOT, "data")
+    lock_dir = os.path.join(PROJECT_ROOT, "data", "state")
     os.makedirs(lock_dir, exist_ok=True)
     lock_path = os.path.join(lock_dir, "telegram_bot.polling.lock")
     lock_file = open(lock_path, "a+", encoding="utf-8")
@@ -429,7 +429,9 @@ def worker_loop():
 # Khởi chạy 1 worker duy nhất
 threading.Thread(target=worker_loop, daemon=True).start()
 
-QUALITY_LOG_PATH = os.path.join(PROJECT_ROOT, "data", "quality_log.jsonl")
+from shared.infra.paths import QUALITY_LOG as _CANONICAL_QUALITY_LOG
+
+QUALITY_LOG_PATH = str(_CANONICAL_QUALITY_LOG)
 
 
 def _read_quality_log(days=1):
@@ -573,7 +575,7 @@ def _log_incoming_sender(bot_label, message):
             "username": from_user.username or "",
             "text": (message.text or "")[:120],
         }
-        log_path = os.path.join(PROJECT_ROOT, "data", "telegram_inbox_log.jsonl")
+        log_path = os.path.join(PROJECT_ROOT, "data", "logs", "telegram_inbox_log.jsonl")
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")

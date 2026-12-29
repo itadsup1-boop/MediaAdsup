@@ -195,6 +195,7 @@ def publish_or_stage_fb_video(
     from shared.core.editorial.domestic_scope import evaluate_final_publish_scope
 
     final_scope = evaluate_final_publish_scope(
+        channel_id=target_tiktok_id,
         ai_result=ai_result,
         caption=caption,
         description=str(video.get("description") or ""),
@@ -325,7 +326,7 @@ def publish_or_stage_fb_video(
             "GOOGLE_SHEET_URL",
             read_env(
                 "SHEET_URL",
-                "https://script.google.com/macros/s/AKfycbyW2cMY-3kh2qUMWwc2Tta8BrqrZY1mZLhDyQ1i8G94J9QX7LCr7LY2Brri54PVWmcC/exec",
+                "https://script.google.com/macros/s/AKfycbwS_jx74DesFRoGx1ZnCp-cwpUuCqc-d1FFLDwyIIirbGpFI_iGmZORCTcKtxnjtCQ/exec",
             ),
         )
         sheet_result = save_to_sheet(
@@ -340,6 +341,25 @@ def publish_or_stage_fb_video(
             file_path=drive_link,
         )
         sheet_row = sheet_result.get("row") if isinstance(sheet_result, dict) else None
+        sheet_dedup = bool(isinstance(sheet_result, dict) and sheet_result.get("deduplicated"))
+        if sheet_dedup:
+            print(
+                f"      ⏭️ [Chống trùng Sheet] Bài đã tồn tại ở dòng {sheet_row} cho kênh {target_channel} "
+                f"→ Giữ nguyên dòng gốc (không ghi đè trạng thái thành 'Chưa Đăng' để tránh đăng trùng 2 lần)!"
+            )
+            try:
+                if os.path.exists(work_dir):
+                    shutil.rmtree(work_dir)
+                if (
+                    not video.get("_caller_owns_download")
+                    and dl
+                    and dl.get("path")
+                    and os.path.exists(dl["path"])
+                ):
+                    os.remove(dl["path"])
+            except Exception:
+                pass
+            return "duplicate"
         if sheet_row:
             update_final_result(sheet_url_tong, sheet_row, drive_link)
             print(f"      ✅ Đã ghi Sheet 'tổng' dòng {sheet_row} (kênh {target_channel})")

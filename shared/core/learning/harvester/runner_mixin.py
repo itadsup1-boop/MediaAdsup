@@ -457,6 +457,7 @@ class KnowledgeHarvesterRunnerMixin:
                         tr
                         for tr in trends
                         if evaluate_domestic_life_scope(
+                            channel_id=cid,
                             title=str(tr.get("title") or ""),
                             description=str(tr.get("summary") or ""),
                             stage="hermes_learning",

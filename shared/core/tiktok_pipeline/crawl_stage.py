@@ -33,7 +33,17 @@ def fetch_and_rank_channel_candidates(
         return [], []
 
     new_videos_batch: list[dict] = []
-    for candidate in all_videos:
+    seen_titles, seen_urls = set(), set()
+    def candidates():
+        yield from all_videos
+        if len(new_videos_batch) < limit and all_videos and len(new_videos_batch) < len(all_videos):
+            ctx.logger.info("Quét sâu tối đa 15 ứng viên vì có bài trùng hoặc đang chờ Sheet.")
+            try:
+                yield from get_channel_video_candidates(src_url, limit=15, deep_scan=True)
+            except Exception as exc:
+                ctx.logger.warning(f"Quét sâu thất bại: {exc}")
+
+    for candidate in candidates():
         candidate_title_key = str(
             candidate.get("title_key")
             or title_dedupe_key(
@@ -43,6 +53,13 @@ def fetch_and_rank_channel_candidates(
         )
         if not candidate_title_key:
             ctx.logger.info("   ⏭️ Bỏ qua video không có tiêu đề.")
+            continue
+        url = candidate.get("url")
+        if candidate_title_key in seen_titles or (url and url in seen_urls):
+            continue
+        seen_titles.add(candidate_title_key)
+        seen_urls.add(url)
+        if url and url in state.get("crawled_videos", []):
             continue
         candidate["title_key"] = candidate_title_key
         if candidate.get("url") in pending_urls or candidate_title_key in pending_titles:
@@ -80,6 +97,7 @@ def run_pre_download_gates(ctx, candidate: dict, channel: dict, clean_tid: str):
     from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
 
     pre_scope = evaluate_domestic_life_scope(
+        channel_id=clean_tid,
         title=pre_caption,
         description=str(candidate.get("description") or ""),
         url=vid_url,
@@ -87,6 +105,9 @@ def run_pre_download_gates(ctx, candidate: dict, channel: dict, clean_tid: str):
         stage="pre_download",
     )
     if pre_scope.decision == "REJECT":
+        from shared.core.quality_log import append_quality_event
+        append_quality_event("tiktok_matrix", clean_tid, 0, "scope_rejected", pre_scope.reason,
+                             item_id=vid_url, channel_id=clean_tid, source_type="tiktok")
         ctx.logger.info(f"   ⛔ [P0 Phạm vi đời sống - Pre-Download] {pre_scope.reason}")
         return False, None
 
@@ -187,6 +208,7 @@ def download_dedup_and_transcribe(
     if not ocr_text_val and up_path and os.path.exists(up_path):
         ocr_text_val, unscanned_ocr = extract_onscreen_text_from_video(up_path)
     post_scope = evaluate_domestic_life_scope(
+        channel_id=clean_tid,
         title=caption,
         description=str(candidate.get("description") or ""),
         transcript=whisper_transcript,

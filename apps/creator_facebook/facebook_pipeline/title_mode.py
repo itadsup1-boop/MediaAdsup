@@ -52,6 +52,8 @@ def build_title_only_prompt(
             "LẰN RANH ĐỎ AN TOÀN: TUYỆT ĐỐI KHÔNG nhắc đến/ám chỉ chính trị, Đảng, "
             "Nhà nước hay cơ quan công quyền; với TIN BUỒN (tai nạn thương vong, tang lễ, mất mát, thiên tai chết người) "
             "bắt buộc viết NGHIÊM TÚC, CHUẨN XÁC, TRANG TRỌNG. "
+            "Người xem tắt âm thanh vẫn phải hiểu ai làm gì và điều gì đáng xem ngay từ title_tiktok. "
+            "Nếu đặt câu hỏi, hãy nêu rõ tình huống hoặc luật chơi trước. Tránh câu đố thiếu dữ kiện. "
             "Tiêu đề này vừa dùng làm intro voice mở đầu "
             "vừa làm caption; thân video gốc giữ nguyên nên script_voice, beats "
             "bắt buộc để trống; have_frame bắt buộc false. Trường hook có thể "
@@ -147,6 +149,7 @@ def prepare_title_only_content(
     from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
 
     title_scope = evaluate_domestic_life_scope(
+        channel_id=channel_id,
         title=str(content.get("title_tiktok") or ""),
         description=caption,
         url=source_url,

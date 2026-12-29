@@ -40,8 +40,10 @@ try:
 except Exception:
     _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
+from shared.infra.paths import SEMANTIC_VECTORS_DB, STORY_FINGERPRINTS_JSON
+
 PROJECT_ROOT = _ROOT
-DEFAULT_VECTOR_DB_PATH = os.path.join(PROJECT_ROOT, "data", "semantic_vectors.db")
+DEFAULT_VECTOR_DB_PATH = str(SEMANTIC_VECTORS_DB)
 DEFAULT_EMBEDDING_MODEL = os.environ.get("SEMANTIC_EMBEDDING_MODEL", "gemini-embedding-001")
 DEFAULT_EMBEDDING_DIM = int(os.environ.get("SEMANTIC_EMBEDDING_DIM", "768") or "768")
 DEFAULT_RETENTION_DAYS = int(os.environ.get("SEMANTIC_VECTOR_RETENTION_DAYS", "21") or "21")
@@ -82,11 +84,16 @@ def _prepare_embedding_text(title: str, body: str = "") -> str:
     return text[:1600].strip()
 
 
-def _record_key(url: str, title: str, body: str = "") -> str:
+def _norm_channel_id(channel_id: Any) -> str:
+    return str(channel_id or "").strip().lstrip("@").lower()
+
+
+def _record_key(url: str, title: str, body: str = "", channel_id: str = "") -> str:
     clean_url = str(url or "").strip()
+    norm_ch = _norm_channel_id(channel_id)
     if clean_url:
-        return clean_url
-    seed = f"{str(title or '').strip().lower()}|{str(body or '')[:200].strip().lower()}"
+        return f"{clean_url}::{norm_ch}" if norm_ch else clean_url
+    seed = f"{str(title or '').strip().lower()}|{str(body or '')[:200].strip().lower()}|{norm_ch}"
     return "hash:" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24]
 
 
@@ -548,7 +555,7 @@ def upsert_story_vector(
         return False
     vec = vec / norm
 
-    rec_key = _record_key(url, title, body)
+    rec_key = _record_key(url, title, body, channel_id=channel_id)
     ts = float(created_at if created_at is not None else time.time())
     with _DB_LOCK:
         conn = _connect(db_path)
@@ -628,17 +635,20 @@ def search_semantic_duplicate(
         cutoff = time.time() - (float(retention_hours) * 3600.0)
     else:
         cutoff = time.time() - (max(1, retention_days) * 86400)
-    clean_channel = str(channel_id or "").strip().lower()
+    clean_channel = _norm_channel_id(channel_id)
 
     with _DB_LOCK:
         conn = _connect(db_path)
         try:
             if clean_url:
-                row = conn.execute(
-                    "SELECT title, url, channel_id, source_type FROM story_vectors WHERE url = ? AND created_at >= ? LIMIT 1",
+                url_rows = conn.execute(
+                    "SELECT title, url, channel_id, source_type FROM story_vectors WHERE url = ? AND created_at >= ?",
                     (clean_url, cutoff),
-                ).fetchone()
-                if row:
+                ).fetchall()
+                for row in url_rows:
+                    row_ch = _norm_channel_id(row[2])
+                    if scope == "channel" and clean_channel and row_ch != clean_channel:
+                        continue
                     return SemanticMatchResult(
                         is_duplicate=True,
                         similarity=1.0,
@@ -646,7 +656,11 @@ def search_semantic_duplicate(
                         matched_url=str(row[1] or ""),
                         matched_channel=str(row[2] or ""),
                         matched_source=str(row[3] or ""),
-                        reason="Trùng URL trong Vector DB ngữ nghĩa",
+                        reason=(
+                            f"Trùng URL trong Vector DB ngữ nghĩa trên kênh @{clean_channel}"
+                            if scope == "channel" and clean_channel
+                            else "Trùng URL trong Vector DB ngữ nghĩa"
+                        ),
                     )
 
             rows = conn.execute(
@@ -683,8 +697,8 @@ def search_semantic_duplicate(
     vectors: list[np.ndarray] = []
     for row in rows:
         if scope == "channel" and clean_channel:
-            row_ch = str(row[2] or "").strip().lower()
-            if row_ch and row_ch != clean_channel:
+            row_ch = _norm_channel_id(row[2])
+            if row_ch != clean_channel:
                 continue
         row_dim = int(row[8] or 0)
         blob = row[7]
@@ -781,7 +795,7 @@ def backfill_from_story_fingerprints(
     limit: int = 80,
 ) -> int:
     """Index the most recent entries from `data/story_fingerprints.json` into SQLite Vector DB."""
-    fp_path = fingerprints_path or os.path.join(PROJECT_ROOT, "data", "story_fingerprints.json")
+    fp_path = fingerprints_path or str(STORY_FINGERPRINTS_JSON)
     if not os.path.isfile(fp_path):
         return 0
     try:
@@ -806,10 +820,12 @@ def backfill_from_story_fingerprints(
     for it in recent:
         title = str(it.get("title") or "").strip()
         url = str(it.get("url") or "").strip()
+        ch_id = str(it.get("channel_id") or "")
         if not title and not url:
             continue
-        key = _record_key(url, title, "")
-        if key in existing_keys:
+        key = _record_key(url, title, "", channel_id=ch_id)
+        legacy_key = _record_key(url, title, "")
+        if key in existing_keys or legacy_key in existing_keys:
             continue
         ok = upsert_story_vector(
             title=title,

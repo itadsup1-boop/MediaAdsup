@@ -194,12 +194,194 @@ class ArticleCrawler:
             + value[-tail_size:]
         )
 
+    @staticmethod
+    def _extract_article_numeric_id(url: str) -> str:
+        match = re.search(r"-(\d{5,12})\.html?(?:$|[?#])", str(url or "").strip(), re.IGNORECASE)
+        return match.group(1) if match else ""
+
+    @staticmethod
+    def _is_preview_gif_video(video_url: str, video_tag=None) -> bool:
+        """Loại bỏ các video thumbnail GIF nhỏ 300x180 (vd `.gif?...&t=video` của VnExpress)."""
+        lower_u = str(video_url or "").lower()
+        if not lower_u:
+            return True
+        if ".gif?" in lower_u or lower_u.endswith(".gif") or "t=video" in lower_u:
+            return True
+        if video_tag is not None:
+            cls_str = " ".join(str(c) for c in (video_tag.get("class") or [])).lower()
+            if "thumb-gif" in cls_str:
+                return True
+        return False
+
     @classmethod
-    def _clean_article_lines(cls, container):
+    def _extract_article_video_candidates(cls, soup, article_container, html_text: str, url: str) -> list[dict]:
+        """Trích xuất danh sách video chính trong bài báo (ưu tiên video khớp đúng ID bài trên VnExpress).
+
+        Tránh nhầm với video thumbnail GIF 300x180 ở sidebar hoặc video cũ ở mục 'Tình huống tương tự'.
+        """
+        article_id = cls._extract_article_numeric_id(url)
+        candidates: list[dict] = []
+        seen_urls: set[str] = set()
+
+        def _add_candidate(
+            v_url: str,
+            *,
+            priority: int,
+            width: int = 0,
+            height: int = 0,
+            duration: float = 0.0,
+            orientation: str = "",
+            video_tag=None,
+        ) -> None:
+            clean = str(v_url or "").strip()
+            if not clean.startswith("http") or clean in seen_urls:
+                return
+            if cls._is_preview_gif_video(clean, video_tag=video_tag):
+                return
+            seen_urls.add(clean)
+            candidates.append(
+                {
+                    "url": clean,
+                    "priority": priority,
+                    "width": width,
+                    "height": height,
+                    "duration": duration,
+                    "orientation": orientation,
+                }
+            )
+
+        scope = article_container if article_container is not None else soup
+
+        # 1) Ưu tiên khối embed video chuẩn của VnExpress (.box_embed_video_parent / .embed_video_new)
+        for box in scope.select(".box_embed_video_parent, .embed_video_new, [data-vid]"):
+            if cls._in_noise_block(box):
+                continue
+            orig_id = str(box.get("data-articleoriginal") or "").strip()
+            try:
+                v_w = int(box.get("data-vwidth") or 0)
+            except (TypeError, ValueError):
+                v_w = 0
+            try:
+                v_h = int(box.get("data-vheight") or 0)
+            except (TypeError, ValueError):
+                v_h = 0
+            try:
+                v_dur = float(box.get("data-duration") or 0.0)
+            except (TypeError, ValueError):
+                v_dur = 0.0
+            orient = str(box.get("data-vorientation") or "").strip().lower()
+            # Khớp đúng data-articleoriginal với ID bài viết -> ưu tiên cao nhất (priority=0).
+            # Video nhúng liên quan ("Tình huống tương tự") có data-articleoriginal khác -> priority=3.
+            if article_id and orig_id:
+                prio = 0 if orig_id == article_id else 3
+            else:
+                prio = 1
+            for v in box.find_all("video"):
+                for attr in ("src", "data-src"):
+                    _add_candidate(
+                        v.get(attr),
+                        priority=prio,
+                        width=v_w,
+                        height=v_h,
+                        duration=v_dur,
+                        orientation=orient,
+                        video_tag=v,
+                    )
+                for s in v.find_all("source"):
+                    for attr in ("src", "data-src"):
+                        _add_candidate(
+                            s.get(attr),
+                            priority=prio,
+                            width=v_w,
+                            height=v_h,
+                            duration=v_dur,
+                            orientation=orient,
+                            video_tag=v,
+                        )
+
+        # 2) Quét các thẻ <video> trực tiếp nằm trong khung bài báo
+        for v in scope.find_all("video"):
+            if cls._in_noise_block(v):
+                continue
+            for attr in ("src", "data-src"):
+                _add_candidate(v.get(attr), priority=2, video_tag=v)
+            for s in v.find_all("source"):
+                for attr in ("src", "data-src"):
+                    _add_candidate(s.get(attr), priority=2, video_tag=v)
+
+        # 3) Fallback: quét <video> toàn trang và regex m3u8/mp4 nếu trong khung bài chưa có
+        if not candidates:
+            for v in soup.find_all("video"):
+                if cls._in_noise_block(v):
+                    continue
+                for attr in ("src", "data-src"):
+                    _add_candidate(v.get(attr), priority=4, video_tag=v)
+                for s in v.find_all("source"):
+                    for attr in ("src", "data-src"):
+                        _add_candidate(s.get(attr), priority=4, video_tag=v)
+            m3u8_matches = re.findall(r'https?://[^\s"\'<>\\]+\.m3u8[^\s"\'<>\\]*', html_text)
+            mp4_matches = re.findall(r'https?://[^\s"\'<>\\]+\.mp4[^\s"\'<>\\]*', html_text)
+            for m in m3u8_matches + mp4_matches:
+                _add_candidate(m, priority=5)
+
+        candidates.sort(key=lambda item: item["priority"])
+        return candidates
+
+    @staticmethod
+    def _probe_video_meta(video_path: str, fallback: dict | None = None) -> dict:
+        meta = dict(fallback or {})
+        width = int(meta.get("width") or 0)
+        height = int(meta.get("height") or 0)
+        duration = float(meta.get("duration") or 0.0)
+        try:
+            import json as _json
+            import subprocess
+            from shared.core.ffmpeg_utils import ffprobe_command
+
+            res = subprocess.run(
+                [
+                    *ffprobe_command(),
+                    "-v", "error",
+                    "-show_entries", "stream=width,height:format=duration",
+                    "-of", "json",
+                    video_path,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                info = _json.loads(res.stdout)
+                for st in info.get("streams") or []:
+                    if int(st.get("width") or 0) > 0 and int(st.get("height") or 0) > 0:
+                        width = int(st["width"])
+                        height = int(st["height"])
+                        break
+                fmt_dur = float((info.get("format") or {}).get("duration") or 0.0)
+                if fmt_dur > 0:
+                    duration = round(fmt_dur, 3)
+        except Exception:
+            pass
+        orientation = meta.get("orientation") or ("landscape" if width > height else ("portrait" if height > width else ""))
+        return {
+            "width": width,
+            "height": height,
+            "duration": duration,
+            "orientation": orientation,
+        }
+
+    @classmethod
+    def _clean_article_lines(cls, container, *, article_id: str = ""):
         # Làm sạch trên bản sao để không ảnh hưởng tới việc lấy ảnh/video bên dưới.
         cloned = BeautifulSoup(str(container), "html.parser")
         for tag in cloned.find_all(["script", "style", "noscript", "svg", "nav", "header", "footer", "aside", "form", "button", "iframe"]):
             tag.decompose()
+        if article_id:
+            # Loại bỏ khối video liên quan cũ ("Tình huống tương tự") của VnExpress để AI không trộn 2 vụ việc khác nhau
+            for box in list(cloned.select(".box_embed_video_parent, .embed_video_new")):
+                orig_id = str(box.get("data-articleoriginal") or "").strip()
+                if orig_id and orig_id != article_id:
+                    box.decompose()
         for element in list(cloned.find_all(True)):
             if element.parent and cls._is_noise_element(element):
                 element.decompose()
@@ -263,10 +445,11 @@ class ArticleCrawler:
                 title = soup.title.get_text(" ", strip=True)
                 
             # 2. Trích xuất Text Content (bỏ qua các đoạn quá ngắn)
+            article_numeric_id = self._extract_article_numeric_id(canonical_url or url)
             raw_lines = self._extract_lines(soup, minimum_length=20)
             raw_content = "\n".join(raw_lines)
             article_container = self._article_container(soup)
-            clean_lines = self._clean_article_lines(article_container)
+            clean_lines = self._clean_article_lines(article_container, article_id=article_numeric_id)
             if len(" ".join(clean_lines)) < 200 and raw_lines:
                 clean_lines = raw_lines
             clean_full_content = "\n".join(clean_lines)
@@ -377,32 +560,17 @@ class ArticleCrawler:
             img_urls = list(dict.fromkeys(img_urls))[:7]
             
             # --- EXTRACT VIDEOS ---
-            video_urls = []
-            for v in soup.find_all("video"):
-                # Lấy src trực tiếp từ thẻ <video>
-                src = v.get("src") or v.get("data-src")
-                if src and src.startswith("http"):
-                    video_urls.append(src)
-                # Lấy từ các thẻ <source> con bên trong
-                for s in v.find_all("source"):
-                    src = s.get("src") or s.get("data-src")
-                    if src and src.startswith("http"):
-                        video_urls.append(src)
-                        
-            # Tìm thêm trong regex (phòng trường hợp video nằm trong script JS)
-            import re
-            m3u8_matches = re.findall(r'https?://[^\s"\'<>]+\.m3u8[^\s"\'<>]*', html_text)
-            mp4_matches = re.findall(r'https?://[^\s"\'<>]+\.mp4[^\s"\'<>]*', html_text)
-            for m in m3u8_matches + mp4_matches:
-                if m not in video_urls:
-                    video_urls.append(m)
-                             
-            video_urls = list(dict.fromkeys(video_urls))[:1] # Lấy tối đa 1 video thôi
+            # Ưu tiên video chính nằm trong bài (khớp data-articleoriginal trên VnExpress),
+            # loại bỏ thumbnail GIF 300x180 và video liên quan cũ ở cuối bài.
+            video_candidates = self._extract_article_video_candidates(
+                soup, article_container, html_text, canonical_url or url
+            )[:1]
             
             # 4. Tải ảnh và video về thư mục
             downloaded_images = []
             image_assets = []
             downloaded_videos = []
+            video_assets = []
             os.makedirs(save_dir, exist_ok=True)
             
             for idx, img_url in enumerate(img_urls):
@@ -425,15 +593,16 @@ class ArticleCrawler:
                 except Exception as e:
                     print(f"   ⚠️ Lỗi tải ảnh {idx}: {e}")
                     
-            if video_urls:
+            if video_candidates:
                 import subprocess
                 from urllib.parse import urlparse
                 ffmpeg_binary = _resolve_ffmpeg_binary()
                 if ffmpeg_binary != "ffmpeg":
                     print(f"   ℹ️ Sử dụng FFmpeg: {ffmpeg_binary}")
-                for idx, v_url in enumerate(video_urls):
+                for idx, v_cand in enumerate(video_candidates):
+                    v_url = v_cand["url"]
                     v_path = os.path.join(save_dir, f"video_{idx + 1}.mp4")
-                    print(f"   🎥 Phát hiện video trong bài báo, đang tải: {v_url[:80]}...")
+                    print(f"   🎥 Phát hiện video chính trong bài báo, đang tải: {v_url[:90]}...")
                     downloaded = False
                     
                     # Lấy domain gốc để làm referer
@@ -441,7 +610,7 @@ class ArticleCrawler:
                     referer = f"{parsed.scheme}://{parsed.netloc}/"
                     ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
                     
-                    # Ưu tiên 1: Dùng ffmpeg với user-agent + referer (xử lý HLS/m3u8 của báo VN rất tốt)
+                    # Ưu tiên 1: Dùng ffmpeg với user-agent + referer (xử lý HLS/m3u8 của VnExpress rất tốt)
                     try:
                         cmd = [ffmpeg_binary, "-y", "-user_agent", ua, "-referer", referer, "-i", v_url, "-c", "copy", "-bsf:a", "aac_adtstoasc", v_path]
                         res_ff = subprocess.run(cmd, capture_output=True, timeout=120)
@@ -472,8 +641,24 @@ class ArticleCrawler:
                             if res_ff2.returncode == 0 and os.path.exists(v_path) and os.path.getsize(v_path) > 10000:
                                 downloaded_videos.append(v_path)
                                 print("   ✅ Tải video bài báo thành công (re-encode)!")
+                                downloaded = True
                         except Exception as e:
                             print(f"   ⚠️ ffmpeg re-encode thất bại: {e}")
+
+                    if downloaded:
+                        v_meta = self._probe_video_meta(v_path, fallback=v_cand)
+                        video_assets.append({
+                            "path": v_path,
+                            "asset_url": v_url,
+                            "source_url": canonical_url,
+                            "source_name": source_name or "VnExpress",
+                            "width": v_meta["width"],
+                            "height": v_meta["height"],
+                            "duration_seconds": v_meta["duration"],
+                            "orientation": v_meta["orientation"],
+                            "is_primary_article_video": True,
+                            "rights_status": "editorial_video",
+                        })
                     
             # Nội dung này được truyền trực tiếp cho AI. Giới hạn để prompt ổn định,
             # đồng thời giữ cả phần mở đầu và kết luận/payoff của bài.
@@ -502,7 +687,8 @@ class ArticleCrawler:
                 "published_at": published_at,
                 "images": downloaded_images,
                 "image_assets": image_assets,
-                "videos": downloaded_videos
+                "videos": downloaded_videos,
+                "video_assets": video_assets,
             }
             
         except Exception as e:

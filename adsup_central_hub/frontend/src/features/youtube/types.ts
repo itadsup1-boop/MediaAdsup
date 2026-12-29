@@ -1,4 +1,4 @@
-export type YouTubeTab = 'sources' | 'pipeline' | 'history';
+export type YouTubeTab = 'sources' | 'repurpose' | 'pipeline' | 'history';
 export type LimitSplitMode = 'total' | 'per_source' | 'source_default';
 export type QuickRunChannelScope = 'source' | 'all' | 'custom';
 

@@ -20,6 +20,7 @@ from filelock import FileLock, Timeout
 
 CLIPSSAVER_BASE_URL = "https://clipssaver.com/tiktok-profile-downloader"
 MAX_VIDEOS_PER_CHANNEL = 3
+MAX_SCAN_DEPTH = 15
 CARD_SELECTOR = "div[role='button'].tiktok-video-card"
 TITLE_SELECTOR = "p.video-desc"
 DOWNLOAD_SELECTOR = "button[aria-label='Save video']"
@@ -245,7 +246,7 @@ def get_channel_video_candidates(channel_url: str, limit: int = 3) -> list[dict[
     """Lấy tối đa ba video mới nhất của một kênh nguồn từ ClipSaver."""
     from playwright.sync_api import sync_playwright
 
-    requested_limit = max(1, min(int(limit or MAX_VIDEOS_PER_CHANNEL), MAX_VIDEOS_PER_CHANNEL))
+    requested_limit = max(1, min(int(limit or MAX_VIDEOS_PER_CHANNEL), MAX_SCAN_DEPTH))
     target_url = profile_url(channel_url)
     timeout_ms = int(os.environ.get("TIKTOK_CLIPSSAVER_TIMEOUT_MS", "90000"))
     candidates: list[dict[str, Any]] = []

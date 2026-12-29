@@ -20,7 +20,11 @@ from shared.core.prompt_builder import (
     get_content_profile,
     resolve_prompt_experiment,
 )
-from shared.core.chatgpt_logger import prune_chatgpt_logs, save_chatgpt_log
+from shared.core.chatgpt_logger import (
+    is_chatgpt_debug_files_enabled,
+    prune_chatgpt_logs,
+    save_chatgpt_log,
+)
 
 PROMPT_FILE = os.path.join(PROJECT_ROOT, "config", "prompts", "prompt_article.txt")
 NEWS_VIDEO_STUDIO_PLUGIN_NAME = os.environ.get(
@@ -204,6 +208,70 @@ def _focus_prompt_box(page, timeout: int = 30000):
     return textarea
 
 
+def _composer_has_pasted_chip(page) -> bool:
+    """Detect ChatGPT's collapsed pasted-text chip ('Show in text field >') inside the composer.
+
+    When pasting long prompts (~10k+ chars), ChatGPT moves the text out of the ProseMirror
+    textbox into an inline attachment chip, leaving the textbox itself empty (`Ask ChatGPT`).
+    """
+    try:
+        return bool(
+            page.evaluate(
+                """() => {
+                    const labels = [
+                        'show in text field',
+                        'hiện trong trường văn bản',
+                        'hiển thị trong trường văn bản',
+                        'xem trong ô văn bản',
+                        'pasted text',
+                    ];
+                    const form = document.querySelector('form:has(#prompt-textarea), form:has(.ProseMirror), [data-composer-form]') || document.querySelector('form');
+                    if (!form) return false;
+                    const txt = (form.innerText || form.textContent || '').toLowerCase();
+                    return labels.some((lbl) => txt.includes(lbl));
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
+def _expand_pasted_chip_if_present(page) -> bool:
+    """Click 'Show in text field' on a collapsed pasted-text chip so text moves back into the textbox."""
+    if not _composer_has_pasted_chip(page):
+        return False
+    try:
+        clicked = bool(
+            page.evaluate(
+                """() => {
+                    const labels = [
+                        'show in text field',
+                        'hiện trong trường văn bản',
+                        'hiển thị trong trường văn bản',
+                        'xem trong ô văn bản',
+                    ];
+                    const form = document.querySelector('form:has(#prompt-textarea), form:has(.ProseMirror), [data-composer-form]') || document.querySelector('form');
+                    if (!form) return false;
+                    const els = Array.from(form.querySelectorAll('button, a, [role="button"], span, div'));
+                    for (const el of els) {
+                        const t = (el.innerText || el.textContent || '').trim().toLowerCase();
+                        if (t.length > 0 && t.length <= 45 && labels.some((lbl) => t.includes(lbl))) {
+                            const target = el.closest('button, a, [role="button"]') || el;
+                            target.click();
+                            return true;
+                        }
+                    }
+                    return false;
+                }"""
+            )
+        )
+        if clicked:
+            time.sleep(0.8)
+        return clicked
+    except Exception:
+        return False
+
+
 def _replace_prompt_text(page, text: str):
     """Insert the complete prompt and verify that ChatGPT received it.
 
@@ -306,10 +374,19 @@ def _replace_prompt_text(page, text: str):
     time.sleep(0.8)
     expected = len(text)
     actual = current_length()
+    if actual == 0 and expected >= 500 and _composer_has_pasted_chip(page):
+        # ChatGPT đã tự thu gọn prompt dài thành thẻ chip "Show in text field >".
+        # Thử bung lại vào ô text để đọc/xác minh & gửi ổn định hơn; nếu vẫn giữ chip thì vẫn hợp lệ.
+        if _expand_pasted_chip_if_present(page):
+            actual = current_length()
+        if actual == 0 and _composer_has_pasted_chip(page):
+            return expected
     if actual < max(20, int(expected * 0.8)) or (expected >= 500 and actual > int(expected * 1.35)):
         _dom_replace_prompt(text)
         time.sleep(0.8)
         actual = current_length()
+        if actual == 0 and expected >= 500 and _composer_has_pasted_chip(page):
+            return expected
     min_expected = max(10, int(expected * 0.7)) if expected < 200 else max(20, int(expected * 0.8))
     if actual < min_expected:
         raise RuntimeError(
@@ -1594,6 +1671,7 @@ def analyze_article_with_chatgpt(
                 "--disable-blink-features=AutomationControlled",
                 "--disable-session-crashed-bubble",
                 "--hide-crash-restore-bubble",
+                "--window-size=1320,900",
             ],
             viewport={"width": 1280, "height": 800},
         )
@@ -1850,7 +1928,8 @@ def analyze_article_with_chatgpt(
                         initial_user_msgs = page.locator('[data-message-author-role="user"]').count()
                     except Exception:
                         initial_user_msgs = 0
-                    had_prompt_text = len(prompt_value.strip()) >= 10 or int(inserted_chars or 0) >= 10
+                    had_pasted_chip = _composer_has_pasted_chip(page)
+                    had_prompt_text = len(prompt_value.strip()) >= 10
 
                     def _article_prompt_submitted(clicked_sel: str = "") -> bool:
                         try:
@@ -1879,6 +1958,11 @@ def analyze_article_with_chatgpt(
                                 return True
                         except Exception:
                             pass
+                        # Nếu thẻ chip "Show in text field >" vẫn còn trong ô soạn thảo
+                        # thì tuyệt đối CHƯA gửi được (dù ô text rỗng vì nội dung nằm trong chip!).
+                        chip_still_present = _composer_has_pasted_chip(page)
+                        if chip_still_present:
+                            return False
                         cur_box_len = -1
                         try:
                             box = _locate_prompt_box(page)
@@ -1890,9 +1974,11 @@ def analyze_article_with_chatgpt(
                             cur_box_len = len(txt.strip())
                             if had_prompt_text and cur_box_len <= 5:
                                 return True
+                            if had_pasted_chip and not chip_still_present and cur_box_len <= 5:
+                                return True
                         except Exception:
                             pass
-                        if clicked_sel and cur_box_len <= 5:
+                        if clicked_sel and (had_prompt_text or had_pasted_chip) and cur_box_len <= 5:
                             try:
                                 btn_check = page.locator(clicked_sel).first
                                 if btn_check.count() == 0 or not btn_check.is_visible(timeout=250):
@@ -1909,69 +1995,115 @@ def analyze_article_with_chatgpt(
                             time.sleep(0.25)
                         return _article_prompt_submitted(clicked_sel)
 
-                    sent = False
-                    for selector in send_selectors:
-                        try:
-                            button = page.locator(selector).first
-                            if button.count() == 0 or not button.is_visible(timeout=600):
-                                continue
-                            if not button.is_enabled(timeout=600):
-                                continue
-                            if str(button.get_attribute("aria-disabled") or "").strip().lower() == "true":
-                                continue
-                            box_coords = None
+                    def _try_click_send_button() -> tuple[bool, str]:
+                        for selector in send_selectors:
                             try:
-                                box_coords = button.bounding_box()
-                            except Exception:
-                                box_coords = None
-                            button.click(timeout=5000)
-                            if _wait_article_submitted(selector, 3.0):
-                                sent = True
-                                print(f"      ✅ Đã nhấn nút Send ({selector})")
-                                break
-                            if box_coords and box_coords.get("width", 0) > 0:
+                                button = page.locator(selector).first
+                                if button.count() == 0:
+                                    continue
                                 try:
-                                    page.mouse.click(
-                                        box_coords["x"] + box_coords["width"] / 2.0,
-                                        box_coords["y"] + box_coords["height"] / 2.0,
-                                    )
-                                    if _wait_article_submitted(selector, 2.5):
-                                        sent = True
-                                        print(f"      ✅ Đã gửi bằng mouse click ({selector})")
-                                        break
+                                    button.scroll_into_view_if_needed(timeout=1500)
                                 except Exception:
                                     pass
-                            try:
-                                page.evaluate(
-                                    """(sel) => {
-                                        const btn = document.querySelector(sel);
-                                        if (!btn) return;
-                                        const form = btn.closest('form');
-                                        if (form && typeof form.requestSubmit === 'function') {
-                                            try { form.requestSubmit(btn); return; } catch (e) {}
-                                        }
-                                        btn.click();
-                                    }""",
-                                    selector,
-                                )
-                                if _wait_article_submitted(selector, 2.5):
-                                    sent = True
-                                    print(f"      ✅ Đã gửi bằng requestSubmit ({selector})")
-                                    break
+                                if not button.is_visible(timeout=600):
+                                    continue
+                                if not button.is_enabled(timeout=600):
+                                    continue
+                                if str(button.get_attribute("aria-disabled") or "").strip().lower() == "true":
+                                    continue
+                                box_coords = None
+                                try:
+                                    box_coords = button.bounding_box()
+                                except Exception:
+                                    box_coords = None
+                                button.click(timeout=5000)
+                                if _wait_article_submitted(selector, 3.0):
+                                    return True, f"click ({selector})"
+                                if box_coords and box_coords.get("width", 0) > 0:
+                                    try:
+                                        page.mouse.click(
+                                            box_coords["x"] + box_coords["width"] / 2.0,
+                                            box_coords["y"] + box_coords["height"] / 2.0,
+                                        )
+                                        if _wait_article_submitted(selector, 2.5):
+                                            return True, f"mouse click ({selector})"
+                                    except Exception:
+                                        pass
+                                try:
+                                    page.evaluate(
+                                        """(sel) => {
+                                            const btn = document.querySelector(sel);
+                                            if (!btn) return;
+                                            const form = btn.closest('form');
+                                            if (form && typeof form.requestSubmit === 'function') {
+                                                try { form.requestSubmit(btn); return; } catch (e) {}
+                                            }
+                                            btn.click();
+                                        }""",
+                                        selector,
+                                    )
+                                    if _wait_article_submitted(selector, 2.5):
+                                        return True, f"requestSubmit ({selector})"
+                                except Exception:
+                                    pass
                             except Exception:
-                                pass
+                                if _article_prompt_submitted(selector):
+                                    return True, f"confirmed after click ({selector})"
+                                continue
+                        # Fallback cuối: tìm nút submit đang bật ở cuối composer form
+                        try:
+                            clicked_form = bool(
+                                page.evaluate(
+                                    """() => {
+                                        const form = document.querySelector('form:has(#prompt-textarea), form:has(.ProseMirror), [data-composer-form]') || document.querySelector('form');
+                                        if (!form) return false;
+                                        const btns = Array.from(form.querySelectorAll('button[type="submit"], button[aria-label*="Send" i], button[aria-label*="Gửi" i], button[data-testid*="send" i]'));
+                                        for (let i = btns.length - 1; i >= 0; i--) {
+                                            const b = btns[i];
+                                            if (b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
+                                            const rect = b.getBoundingClientRect();
+                                            if (rect.width <= 0 || rect.height <= 0) continue;
+                                            b.scrollIntoView({ block: 'nearest', inline: 'end' });
+                                            if (typeof form.requestSubmit === 'function' && b.type === 'submit') {
+                                                try { form.requestSubmit(b); return true; } catch (e) {}
+                                            }
+                                            b.click();
+                                            return true;
+                                        }
+                                        return false;
+                                    }"""
+                                )
+                            )
+                            if clicked_form and _wait_article_submitted("", 3.5):
+                                return True, "composer form submit fallback"
                         except Exception:
-                            if _article_prompt_submitted(selector):
-                                sent = True
-                                print(f"      ✅ Đã xác nhận gửi sau click ({selector})")
-                                break
-                            continue
+                            pass
+                        return False, ""
+
+                    sent, sent_via = _try_click_send_button()
+                    if sent:
+                        print(f"      ✅ Đã nhấn nút Send: {sent_via}")
+                    elif _composer_has_pasted_chip(page):
+                        # ChatGPT thu gọn prompt dài thành chip "Show in text field >" làm nút Send/Enter dễ bị kẹt.
+                        print("      ℹ️ Phát hiện prompt bị thu gọn thành thẻ chip ('Show in text field') → thử bung ra và gửi lại...")
+                        if _expand_pasted_chip_if_present(page):
+                            had_prompt_text = True
+                            had_pasted_chip = _composer_has_pasted_chip(page)
+                            sent, sent_via = _try_click_send_button()
+                            if sent:
+                                print(f"      ✅ Đã bung chip và nhấn nút Send: {sent_via}")
                     if not sent:
                         print("      ⚠️ Nút Send chưa xác nhận gửi, dùng Enter để gửi...")
                         _focus_prompt_box(page, timeout=8000)
                         page.keyboard.press("Enter")
-                        if not _wait_article_submitted("", 3.0):
-                            raise RuntimeError("Không xác nhận được ChatGPT đã gửi prompt bài báo")
+                        sent = _wait_article_submitted("", 3.5)
+                    if not sent:
+                        print("      ⚠️ Enter chưa xác nhận gửi, thử Ctrl+Enter...")
+                        _focus_prompt_box(page, timeout=5000)
+                        page.keyboard.press("Control+Enter")
+                        sent = _wait_article_submitted("", 3.5)
+                    if not sent:
+                        raise RuntimeError("Không xác nhận được ChatGPT đã gửi prompt bài báo")
                     chat_url = remember_active_chat_url(
                         page, chat_url, timeout_seconds=15
                     )
@@ -2039,36 +2171,37 @@ def analyze_article_with_chatgpt(
                     "      ❌ Không lấy được phản hồi hoàn chỉnh sau "
                     f"{MAX_RESPONSE_RECOVERY_RETRIES} lần thử."
                 )
-                try:
-                    debug_dir = os.path.join(PROJECT_ROOT, "data", "chatgpt_logs")
-                    os.makedirs(debug_dir, exist_ok=True)
-                    cur_url = str(getattr(page, "url", "") or "")
-                    body_tail = ""
+                if is_chatgpt_debug_files_enabled():
                     try:
-                        body_tail = (page.locator("body").inner_text(timeout=2000) or "")[-4000:]
+                        debug_dir = os.path.join(PROJECT_ROOT, "data", "chatgpt_logs")
+                        os.makedirs(debug_dir, exist_ok=True)
+                        cur_url = str(getattr(page, "url", "") or "")
+                        body_tail = ""
+                        try:
+                            body_tail = (page.locator("body").inner_text(timeout=2000) or "")[-4000:]
+                        except Exception:
+                            pass
+                        dbg_file = os.path.join(
+                            debug_dir,
+                            f"article_reader_debug_{int(time.time())}_{clean_id or 'general'}.json",
+                        )
+                        with open(dbg_file, "w", encoding="utf-8") as df:
+                            json.dump(
+                                {
+                                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                    "profile_id": clean_id,
+                                    "url": cur_url,
+                                    "assistant_count": _assistant_message_count(page),
+                                    "body_tail": body_tail,
+                                },
+                                df,
+                                ensure_ascii=False,
+                                indent=2,
+                            )
+                        print(f"         🧪 Article reader debug: {dbg_file}")
+                        prune_chatgpt_logs()
                     except Exception:
                         pass
-                    dbg_file = os.path.join(
-                        debug_dir,
-                        f"article_reader_debug_{int(time.time())}_{clean_id or 'general'}.json",
-                    )
-                    with open(dbg_file, "w", encoding="utf-8") as df:
-                        json.dump(
-                            {
-                                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                                "profile_id": clean_id,
-                                "url": cur_url,
-                                "assistant_count": _assistant_message_count(page),
-                                "body_tail": body_tail,
-                            },
-                            df,
-                            ensure_ascii=False,
-                            indent=2,
-                        )
-                    print(f"         🧪 Article reader debug: {dbg_file}")
-                    prune_chatgpt_logs()
-                except Exception:
-                    pass
                 context.close()
                 return None
 
@@ -2466,7 +2599,8 @@ def analyze_article_with_chatgpt(
                 source_type="article",
                 status="SUCCESS",
             )
-            print(f"         💾 ChatGPT Log: {log_file}")
+            if log_file:
+                print(f"         💾 ChatGPT Log: {log_file}")
 
             context.close()
             return result

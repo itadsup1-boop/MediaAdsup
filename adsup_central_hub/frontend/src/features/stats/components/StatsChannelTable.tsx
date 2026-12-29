@@ -124,6 +124,8 @@ export function StatsChannelTable({
               <th style={{ padding: '6px 8px', fontWeight: 700, textAlign: 'right' }}>Báo</th>
               <th style={{ padding: '6px 8px', fontWeight: 700, textAlign: 'right' }}>TikTok</th>
               <th style={{ padding: '6px 8px', fontWeight: 700, textAlign: 'right' }}>FB</th>
+              <th style={{textAlign:'right'}}>YouTube</th>
+              <th style={{textAlign:'right'}}>Video báo</th>
               <th style={{ padding: '6px 10px', fontWeight: 700, textAlign: 'right' }}>Tổng</th>
               <th style={{ padding: '6px 12px', fontWeight: 700, width: '105px' }}>Tỷ trọng</th>
             </tr>
@@ -146,6 +148,11 @@ export function StatsChannelTable({
                   <td style={{ padding: '6px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                     <CompactCell today={ch.today.facebook} total={ch.all_time.facebook} mode={tableMode} color="#2563eb" />
                   </td>
+                  {(['youtube','vnego'] as const).map(key => (
+                    <td key={key} style={{padding:'6px 8px', textAlign:'right'}}>
+                      <CompactCell today={ch.today[key] ?? 0} total={ch.all_time[key] ?? 0} mode={tableMode} color="#0f766e" />
+                    </td>
+                  ))}
                   <td style={{ padding: '6px 10px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                     <CompactCell today={ch.today.total} total={ch.all_time.total} mode={tableMode} color="#059669" bold />
                   </td>

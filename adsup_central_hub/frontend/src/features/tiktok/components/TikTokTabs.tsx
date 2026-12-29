@@ -4,10 +4,10 @@ import ToolTabs from '../../../components/ui/ToolTabs';
 export type TikTokTabId = 'dashboard' | 'accounts' | 'channels' | 'content' | 'api';
 
 const TABS = [
-  { id: 'dashboard', label: 'Dashboard', icon: Activity },
+  { id: 'dashboard', label: 'Tổng quan', icon: Activity },
   { id: 'accounts', label: 'Tài khoản', icon: Users },
   { id: 'channels', label: 'Quản lý kênh', icon: Video },
-  { id: 'content', label: 'Chỉ đạo nội dung', icon: Target },
+  { id: 'content', label: 'Nội dung', icon: Target },
   { id: 'api', label: 'Cấu hình API', icon: KeyRound },
 ] as const;
 

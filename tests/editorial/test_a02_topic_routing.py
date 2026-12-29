@@ -147,12 +147,12 @@ LABELED_DATASET: list[tuple[str, str, str]] = [
     ("Ưu đãi mở bán căn hộ giá gốc chủ đầu tư, đặt hàng ngay kẻo lỡ", "", "SKIP"),
     ("Livestream bán hàng xả kho đồng giá 99k chốt đơn cực nhanh", "", "SKIP"),
     ("Flash sale giảm giá cực sốc chỉ duy nhất hôm nay, liên hệ hotline đặt hàng", "", "SKIP"),
-    # --- SKIP: P0 Out-of-Scope (politics, policy, law, fines, courts, foreign) (8) ---
+    # Scope checks, including the international sport exception.
     ("Khởi tố bị can trong vụ án lừa đảo chiếm đoạt tài sản qua mạng", "", "SKIP"),
     ("Tòa án mở phiên tòa xét xử sơ thẩm vụ tai nạn giao thông nghiêm trọng", "", "SKIP"),
     ("Thủ tục sang tên xe máy và thay đổi mức phạt đăng kiểm mới nhất", "", "SKIP"),
     ("Chính sách thuế thu nhập cá nhân mới từ Bộ Tài chính áp dụng năm nay", "", "SKIP"),
-    ("Arsenal ngược dòng hạ Man City ở vòng 30 Premier League", "", "SKIP"),
+    ("Arsenal ngược dòng hạ Man City ở vòng 30 Premier League", "", "adsup_sport"),
     ("Nhóm nhạc Blackpink tái hợp trong đêm nhạc liveshow tại Seoul", "", "SKIP"),
     ("Quy định mới về giá bán lẻ và mức trợ cấp cho hộ gia đình", "", "SKIP"),
     ("Tranh chấp hợp đồng thuê nhà và hướng dẫn kiện đòi tiền cọc", "", "SKIP"),

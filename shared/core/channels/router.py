@@ -345,11 +345,11 @@ def _ai_route_with_gemini(
         "hoặc trả về `SKIP` nếu là quảng cáo/PR HOẶC nội dung KHÔNG khớp chủ đề của BẤT KỲ kênh nào trong danh sách được phép "
         "(tuyệt đối KHÔNG ép clip đời sống/học đường/giải trí vào kênh tài chính, thể thao, xe hơi hay thẩm mỹ chỉ để đủ số lượng).\n\n"
         f"DANH SÁCH KÊNH:\n{channels_desc}\n\n"
-        "QUY TẮC PHẠM VI BẮT BUỘC (ƯU TIÊN CAO NHẤT — CHỈ LÀM TIN ĐỜI SỐNG TRONG NƯỚC):\n"
-        "- BẮT BUỘC trả `SKIP` (TUYỆT ĐỐI không đẩy sang `Adsupnews` hay bất kỳ kênh nào) nếu nội dung thuộc: chính trị, nhân vật/phát ngôn chính trị, hoạt động/phát ngôn cơ quan nhà nước, chỉ đạo điều hành, chính sách, dự thảo, văn bản pháp luật, thủ tục hành chính, giải thích quy định, mức phạt/xử phạt/đăng kiểm/sang tên, vụ án/điều tra/xét xử/tranh chấp pháp lý, hoặc sự kiện ở nước ngoài.\n"
+        "QUY TẮC PHẠM VI BẮT BUỘC (ƯU TIÊN CAO NHẤT — TIN TRONG NƯỚC VÀ THỂ THAO QUỐC TẾ):\n"
+        "- BẮT BUỘC trả `SKIP` (TUYỆT ĐỐI không đẩy sang `Adsupnews` hay bất kỳ kênh nào) nếu nội dung thuộc: chính trị, nhân vật/phát ngôn chính trị, hoạt động/phát ngôn cơ quan nhà nước, chỉ đạo điều hành, chính sách, dự thảo, văn bản pháp luật, thủ tục hành chính, giải thích quy định, mức phạt/xử phạt/đăng kiểm/sang tên, vụ án/điều tra/xét xử/tranh chấp pháp lý, hoặc sự kiện ở nước ngoài không thuộc lĩnh vực thể thao. Tin thể thao quốc tế chỉ chuyển đến adsup_sport nếu kênh được phép.\n"
         "- `showbiz124h`: CHỈ chọn khi video nói trực tiếp về văn hóa giải trí/phim Việt/ca sĩ/diễn viên/hậu trường (LOẠI mọi phát ngôn chính trị, vụ kiện, điều tra liên quan nghệ sĩ).\n"
         "- `taichinh24444h`: Chi tiêu gia đình, giá chợ, hóa đơn thực tế, mẹo tiêu dùng, ngân sách cá nhân trong nước (LOẠI quy định mới về giá, trợ cấp, thuế, chính sách nhà nước).\n"
-        "- `adsup_sport`: Thể thao phong trào/trong nước, cầu lông, pickleball, chạy bộ, bóng đá (lưu ý: 'luật chơi cầu lông' là thể thao, KHÔNG phải pháp luật).\n"
+        "- `adsup_sport`: Thể thao trong nước và quốc tế, cầu lông, pickleball, chạy bộ, bóng đá (lưu ý: 'luật chơi cầu lông' là thể thao, KHÔNG phải pháp luật).\n"
         "- `gbn.car.24h`: Xe gia đình, chi phí nuôi xe, bảo dưỡng, gara, trải nghiệm đi xa trong nước (LOẠI thay đổi mức phạt, đăng kiểm, thủ tục sang tên).\n"
         "- `tintucthammy24h`: Chăm sóc tóc/da hằng ngày, thói quen làm đẹp, mẹo chăm sóc cá nhân (LOẠI tranh chấp/xử phạt pháp lý).\n"
         "- `Adsupnews`: Đời sống trong nước gần gũi (gia đình, chợ và bữa cơm, nghề nghiệp, trường lớp, cải tạo nhà trọ, chuyện tử tế, du lịch, ẩm thực trong nước).\n\n"
@@ -451,6 +451,7 @@ def route_vnego_video(
     # P0 Mandatory Scope Guard — runs BEFORE channel routing, trend score, or fallback!
     if enforce_domestic_scope:
         scope = evaluate_domestic_life_scope(
+            channel_id="adsup_sport" if "adsup_sport" in allowed else "",
             title=title,
             description=description,
             transcript=transcript,
@@ -472,6 +473,9 @@ def route_vnego_video(
                 "eligible_channels": [],
                 "is_default_fallback": False,
             }
+
+        if any(e.get("rule") in {"foreign_category", "foreign_or_non_vietnam"} for e in scope.evidence):
+            allowed = ["adsup_sport"]
 
     combined_norm = _norm(f"{title} {description} {transcript[:400]}")
     for skip_kw in SKIP_KEYWORDS:

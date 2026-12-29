@@ -1143,23 +1143,40 @@ def generate_affiliate_prompts_with_gemini(
     )
     contents.append(instruction)
 
-    from google.genai import types
+    try:
+        from google.genai import types
 
-    schema = types.Schema(
-        type=types.Type.OBJECT,
-        properties={
-            "image_prompt": types.Schema(
-                type=types.Type.STRING,
-                description="Prompt ghép ảnh người mẫu mặc sản phẩm",
-            ),
-            "scenes": types.Schema(
-                type=types.Type.ARRAY,
-                items=types.Schema(type=types.Type.STRING),
-                description=f"Đúng {n_scenes} prompt chuyển động cho từng cảnh {unit_sec}s",
-            ),
-        },
-        required=["image_prompt", "scenes"],
-    )
+        schema: Any = types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "image_prompt": types.Schema(
+                    type=types.Type.STRING,
+                    description="Prompt ghép ảnh người mẫu mặc sản phẩm",
+                ),
+                "scenes": types.Schema(
+                    type=types.Type.ARRAY,
+                    items=types.Schema(type=types.Type.STRING),
+                    description=f"Đúng {n_scenes} prompt chuyển động cho từng cảnh {unit_sec}s",
+                ),
+            },
+            required=["image_prompt", "scenes"],
+        )
+    except ImportError:
+        schema = {
+            "type": "OBJECT",
+            "properties": {
+                "image_prompt": {
+                    "type": "STRING",
+                    "description": "Prompt ghép ảnh người mẫu mặc sản phẩm",
+                },
+                "scenes": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                    "description": f"Đúng {n_scenes} prompt chuyển động cho từng cảnh {unit_sec}s",
+                },
+            },
+            "required": ["image_prompt", "scenes"],
+        }
 
     _emit(
         2,
@@ -2891,8 +2908,10 @@ def open_affiliate_chrome_profile(profile_id: str, custom_url: str = "") -> dict
             "--no-default-browser-check",
             "--disable-session-crashed-bubble",
             "--hide-crash-restore-bubble",
-            target_url,
         ]
+        if sys.platform.startswith("linux") and "ms-playwright" in str(browser):
+            cmd.extend(["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"])
+        cmd.append(target_url)
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.DEVNULL,

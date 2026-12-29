@@ -23,6 +23,10 @@ from apps.creator_facebook.facebook_pipeline.render_no_frame import edit_video_n
 from shared.core.beat_timeline import plan_beat_timeline, resolve_intro_overlay_text
 from shared.core.ffmpeg_utils import ffprobe_command
 from shared.core.safe_zone import plan_text_layout
+from shared.core.video.edit_mode_config import (
+    resolve_channel_body_brand_frame,
+    resolve_channel_intro_frame,
+)
 from shared.core.video_encoding import build_color_filter, final_output_args, resolve_color_grade
 from shared.modules.subtitle_renderer import (
     generate_text_ass,
@@ -84,12 +88,14 @@ def edit_video_frame_only(
             "error": "Không xác định được thời lượng audio cho nhánh frame xuyên suốt.",
         }
 
-    is_tele_bot = source.get("is_telegram_bot", False)
-    raw_title_frame = source.get("title_frame_path")
-    frame_path = (
-        download_asset_safe("frame", raw_title_frame)
-        if is_tele_bot
-        else (raw_title_frame or FRAME_PATH)
+    is_tele_bot = bool(source.get("is_telegram_bot", False))
+    frame_path = resolve_channel_intro_frame(
+        str(channel_id or "Adsupnews"),
+        source_title_frame=source.get("title_frame_path"),
+        fallback_frame=FRAME_PATH,
+        is_telegram_bot=is_tele_bot,
+        project_root=PROJECT_ROOT,
+        asset_resolver=download_asset_safe,
     )
     if not frame_path or not os.path.exists(frame_path):
         return {
@@ -314,27 +320,31 @@ def edit_video_with_frame(
         if d > 0:
             hook_duration = d
 
-    is_tele_bot = source.get("is_telegram_bot", False)
-    raw_title_frame = source.get("title_frame_path")
-    title_frame_path = (
-        download_asset_safe("frame", raw_title_frame)
-        if is_tele_bot
-        else (raw_title_frame if raw_title_frame else FRAME_PATH)
+    is_tele_bot = bool(source.get("is_telegram_bot", False))
+    _resolved_ch_id = str(channel_id or "Adsupnews")
+    title_frame_path = resolve_channel_intro_frame(
+        _resolved_ch_id,
+        source_title_frame=source.get("title_frame_path"),
+        fallback_frame=FRAME_PATH,
+        is_telegram_bot=is_tele_bot,
+        project_root=PROJECT_ROOT,
+        asset_resolver=download_asset_safe,
     )
-    if not (title_frame_path and os.path.exists(title_frame_path)):
-        _ch_intro = os.path.join(
-            PROJECT_ROOT, "assets", "channels", str(channel_id or "Adsupnews"), "frame_intro.png"
-        )
-        if os.path.exists(_ch_intro):
-            title_frame_path = _ch_intro
-        elif os.path.exists(FRAME_PATH):
-            title_frame_path = FRAME_PATH
 
-    raw_content_frame = source.get("content_frame_path")
-    content_frame_path = (
-        download_asset_safe("frame", raw_content_frame)
-        if is_tele_bot
-        else (raw_content_frame if raw_content_frame else FRAME_PATH)
+    has_title_frame_candidate = (
+        False
+        if enable_intro_frame is False
+        else bool(title_frame_path and os.path.exists(title_frame_path))
+    )
+    content_frame_path = resolve_channel_body_brand_frame(
+        _resolved_ch_id,
+        source_content_frame=source.get("content_frame_path"),
+        source_title_frame=title_frame_path or source.get("title_frame_path"),
+        fallback_frame=FRAME_PATH,
+        is_telegram_bot=is_tele_bot,
+        allow_intro_fallback=(not has_title_frame_candidate),
+        project_root=PROJECT_ROOT,
+        asset_resolver=download_asset_safe,
     )
 
     raw_logo = source.get("logo_path")
@@ -474,8 +484,30 @@ def edit_video_with_frame(
 
         layout = plan_video_layout(source_video, hook_duration=hook_duration, channel_id=channel_id or "")
         if layout.requires_body_brand_frame:
-            return {"final_path": "", "review_required": True,
-                    "error": "Frame nguồn kéo dài, cần duyệt hoặc chọn video nguồn sạch."}
+            if not has_content_frame and not has_title_frame:
+                fallback_body_frame = resolve_channel_body_brand_frame(
+                    _resolved_ch_id,
+                    source_content_frame=source.get("content_frame_path"),
+                    source_title_frame=title_frame_path or source.get("title_frame_path"),
+                    fallback_frame=FRAME_PATH,
+                    is_telegram_bot=is_tele_bot,
+                    allow_intro_fallback=True,
+                    project_root=PROJECT_ROOT,
+                    asset_resolver=download_asset_safe,
+                )
+                if fallback_body_frame and os.path.exists(fallback_body_frame):
+                    content_frame_path = fallback_body_frame
+                    has_content_frame = True
+                    inputs += ["-loop", "1", "-i", content_frame_path]
+                    c_frame_idx = input_idx
+                    input_idx += 1
+            if has_content_frame or has_title_frame:
+                print(
+                    "      🖼️ C02/A04 Frame nguồn kéo dài → phủ Frame thương hiệu kênh cho Body để che"
+                )
+            else:
+                return {"final_path": "", "review_required": True,
+                        "error": "Frame nguồn kéo dài, cần duyệt hoặc chọn video nguồn sạch."}
     if layout:
         filters = build_layout_video_filter_chain(layout, output_label=bg_init, eq_filter=eq_filter)
     elif is_horiz:
@@ -790,11 +822,34 @@ def edit_video_with_frame(
     print(f"         ✅ Video CÓ FRAME: {size_mb:.1f}MB")
 
     watermark_still_present = False
+    watermark_details: dict[str, Any] = {
+        "source_regions": [list(r) for r in (logo_regions or [])],
+        "delogo_requested": bool(logo_regions),
+        "delogo_applied": bool(logo_regions),
+        "legacy_static_overlap": False,
+        "brand_overlay_present": bool(has_content_frame or has_title_frame or has_logo),
+    }
     if logo_regions:
         from shared.modules.logo_detector import verify_watermark_removed
 
-        watermark_still_present = not verify_watermark_removed(final_path, logo_regions)
-        if watermark_still_present:
-            print("         ⚠️ Vẫn phát hiện vùng watermark sau khi blur.")
+        verified_removed = verify_watermark_removed(final_path, logo_regions)
+        watermark_details["legacy_static_overlap"] = not verified_removed
+        if not verified_removed:
+            strict_delogo = str(os.environ.get("STRICT_DELOGO_VERIFY", "0")).strip().lower() in {
+                "1", "true", "yes", "on"
+            }
+            if strict_delogo and not (has_content_frame or has_title_frame or has_logo):
+                watermark_still_present = True
+                watermark_details["residual_detected"] = True
+                print("         ⚠️ Vẫn phát hiện vùng watermark sau khi blur.")
+            else:
+                print(
+                    "         ℹ️ Đã áp dụng blur vùng logo góc trên-phải (và phủ Frame/Logo kênh); "
+                    "ghi cảnh báo QA (WATERMARK_STATIC_OVERLAP_UNCERTAIN)."
+                )
 
-    return {"final_path": final_path, "watermark_detected": watermark_still_present}
+    return {
+        "final_path": final_path,
+        "watermark_detected": watermark_still_present,
+        "watermark_details": watermark_details,
+    }

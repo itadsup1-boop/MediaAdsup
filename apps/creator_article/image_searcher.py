@@ -52,7 +52,9 @@ try:
 except ImportError:  # Pillow is a project dependency; keep a soft fallback anyway.
     Image = None
 
-DEFAULT_HISTORY_PATH = PROJECT_ROOT / "data" / "image_history.json"
+from shared.infra.paths import IMAGE_HISTORY_JSON
+
+DEFAULT_HISTORY_PATH = IMAGE_HISTORY_JSON
 
 MIN_DIMENSION = 500          # Bỏ qua ảnh có cạnh bé hơn 500px để không bao giờ bị vỡ nét
 MIN_WIDTH = 700              # Chiều rộng tối thiểu 700px

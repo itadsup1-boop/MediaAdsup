@@ -27,7 +27,7 @@ export default function NewsVideosPipelineTab({
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
       <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
         <div>
-          <h3 style={{ margin: 0, fontSize: 16 }}>Điều khiển Pipeline Video Nhà Báo</h3>
+          <h3 style={{ margin: 0, fontSize: 16 }}>Quét và dựng video</h3>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
             Đang bật <strong>{(config.enabled_sources || []).length}</strong> nguồn báo · Kiểu dựng:{' '}
             <strong>
@@ -148,7 +148,7 @@ export default function NewsVideosPipelineTab({
 
       <div className="card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-          <h3 style={{ margin: 0, fontSize: 15 }}>Nhật ký chạy realtime</h3>
+          <h3 style={{ margin: 0, fontSize: 15 }}>Nhật ký hoạt động</h3>
           <button
             type="button"
             onClick={onRefreshStatus}

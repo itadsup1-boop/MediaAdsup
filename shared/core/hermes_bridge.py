@@ -36,7 +36,9 @@ from shared.core.self_learning_critic import (
 
 def inspect_failures(days: int = 7, limit: int = 40) -> dict[str, Any]:
     """Đọc các bài bị skip/failed trong quality_log.jsonl trong N ngày gần nhất."""
-    qlog = PROJECT_ROOT / "data" / "quality_log.jsonl"
+    from shared.infra.paths import resolve_data_file
+
+    qlog = resolve_data_file("logs", "quality_log.jsonl", project_root=PROJECT_ROOT)
     cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, days))).isoformat()
     reason_counts: Counter[str] = Counter()
     pipeline_counts: Counter[str] = Counter()

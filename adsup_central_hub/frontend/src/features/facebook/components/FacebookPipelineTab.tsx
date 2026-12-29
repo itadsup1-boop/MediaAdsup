@@ -66,7 +66,7 @@ function FacebookPipelineCard({
           background: 'rgba(255,255,255,0.02)',
         }}
       >
-        <legend style={{ padding: '0 0.45rem', fontSize: '0.82rem', fontWeight: 600, color: '#93c5fd' }}>
+        <legend style={{ padding: '0 0.45rem', fontSize: '0.82rem', fontWeight: 600, color: 'var(--brand)' }}>
           {legendLabel} ({selectedChannels.length}/{uniqueChannels.length} kênh)
         </legend>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.55rem' }}>
@@ -85,8 +85,8 @@ function FacebookPipelineCard({
                   cursor: 'pointer',
                   fontSize: '0.8rem',
                   fontWeight: checked ? 600 : 400,
-                  background: checked ? 'rgba(99, 102, 241, 0.22)' : 'rgba(255,255,255,0.05)',
-                  border: checked ? '1px solid #6366f1' : '1px solid rgba(255,255,255,0.1)',
+                  background: checked ? 'var(--hub-brand-soft)' : 'rgba(255,255,255,0.05)',
+                  border: checked ? '1px solid var(--hub-brand-ring)' : '1px solid rgba(255,255,255,0.1)',
                 }}
               >
                 <input
@@ -136,15 +136,15 @@ function FacebookPipelineCard({
       <div style={{ display: 'flex', gap: '0.5rem', margin: '1rem 0' }}>
         {status.is_running ? (
           <button type="button" className="tiktok-btn tiktok-btn--danger" onClick={onStop}>
-            <Square size={16} /> Dừng Pipeline {scopeLabel}
+            <Square size={16} /> Dừng {scopeLabel}
           </button>
         ) : (
           <>
             <button type="button" className="tiktok-btn tiktok-btn--primary" onClick={onStart}>
-              <Play size={16} /> Chạy liên tục {scopeLabel} ({selectedChannels.length} kênh)
+              <Play size={16} /> Chạy tự động
             </button>
             <button type="button" className="tiktok-btn tiktok-btn--outline" onClick={onStartOnce}>
-              <Play size={16} /> {scopeLabel} 1 lần ({selectedChannels.length} kênh)
+              <Play size={16} /> Chạy một lần
             </button>
           </>
         )}
@@ -199,9 +199,9 @@ export function FacebookPipelineTab({
     <div className="tiktok-grid" style={{ gridTemplateColumns: '1fr 1fr', gap: '1.25rem' }}>
       <FacebookPipelineCard
         scope="page"
-        title="📄 Pipeline Facebook Page"
-        subtitle="Cào và xử lý các trang Facebook Fanpage"
-        legendLabel="🎯 Chọn kênh cào Page"
+        title="Trang Facebook"
+        subtitle="Dựng video từ bài đăng trên trang."
+        legendLabel="Kênh nhận video từ trang"
         onlyActiveLabel="Chỉ kênh có nguồn Page"
         status={pageStatus}
         uniqueChannels={uniqueChannels}
@@ -216,9 +216,9 @@ export function FacebookPipelineTab({
       />
       <FacebookPipelineCard
         scope="group"
-        title="👥 Pipeline Facebook Group"
-        subtitle="Cào và xử lý bài viết trong Facebook Group"
-        legendLabel="🎯 Chọn kênh cào Group"
+        title="Nhóm Facebook"
+        subtitle="Dựng video từ bài đăng trong nhóm."
+        legendLabel="Kênh nhận video từ nhóm"
         onlyActiveLabel="Chỉ kênh có nguồn Group"
         status={groupStatus}
         uniqueChannels={uniqueChannels}

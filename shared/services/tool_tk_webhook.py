@@ -72,12 +72,18 @@ def notify_new_video(channel_id: str, row_index, title: str, drive_link: str) ->
         row_index = int(row_index or 0)
     except (TypeError, ValueError):
         row_index = 0
+    try:
+        from shared.core.channels.hashtags import apply_channel_hashtags
+
+        final_title = apply_channel_hashtags(str(title or ""), channel_id)
+    except Exception:
+        final_title = str(title or "")
     payload = json.dumps(
         {
             "channel": channel,
             "group": group,
             "row_index": row_index,
-            "title": str(title or ""),
+            "title": final_title,
             "drive_link": str(drive_link or ""),
         }
     ).encode("utf-8")

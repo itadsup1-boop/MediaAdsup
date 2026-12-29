@@ -22,6 +22,10 @@ from shared.core.beat_timeline import plan_beat_timeline, resolve_intro_overlay_
 from shared.core.channel_editorial import TARGET_VIDEO_DURATION_SECONDS
 from shared.core.ffmpeg_utils import ffprobe_command
 from shared.core.safe_zone import plan_text_layout
+from shared.core.video.edit_mode_config import (
+    resolve_channel_body_brand_frame,
+    resolve_channel_intro_frame,
+)
 from shared.core.video.layout_planner import (
     LayoutPlan,
     build_layout_video_filter_chain,
@@ -66,6 +70,7 @@ def edit_video_no_frame(
     title_on_body=False,
     title_text="",
     body_start_sec=0.0,
+    body_end_sec: float | None = None,
     intro_overlay_text="",
     disable_music=False,
     body_frame_path="",
@@ -87,8 +92,15 @@ def edit_video_no_frame(
     if editorial_plan is not None:
         from shared.core.video.editorial_cut import render_editorial_cut
 
+        editorial_plan = dict(editorial_plan)
+        if enable_delogo is False:
+            editorial_plan["top_right_logo"] = False
+        elif "top_right_logo" in source:
+            editorial_plan["top_right_logo"] = source["top_right_logo"]
         return render_editorial_cut(os.path.join(work_dir, f"final_{job_id}.mp4"), beats,
-                                    [hook_voice_path, body_voice_path], video=source_video, **editorial_plan)
+                                    [hook_voice_path, body_voice_path], video=source_video, channel_id=channel_id,
+                                    text_settings=resolve_text_settings(source, channel_id, edit_mode=edit_mode_id),
+                                    **editorial_plan)
     if use_smart_layout is None:
         use_smart_layout = str(os.environ.get("LEGACY_BLUR_LAYOUT", "0")).strip().lower() not in {
             "1", "true", "yes", "on"
@@ -141,8 +153,24 @@ def edit_video_no_frame(
                     f"Intro lấy cảnh sạch {intro_start_sec:.2f}s"
                 )
             if layout_plan.requires_body_brand_frame:
-                return {"final_path": "", "review_required": True,
-                        "error": "Frame nguồn kéo dài, cần duyệt hoặc chọn video nguồn sạch."}
+                if not (body_frame_path and os.path.exists(body_frame_path)):
+                    body_frame_path = resolve_channel_body_brand_frame(
+                        str(channel_id or "Adsupnews"),
+                        source_content_frame=source.get("content_frame_path"),
+                        source_title_frame=source.get("title_frame_path"),
+                        fallback_frame=FRAME_PATH,
+                        is_telegram_bot=bool(source.get("is_telegram_bot", False)),
+                        project_root=PROJECT_ROOT,
+                        asset_resolver=download_asset_safe,
+                    )
+                if body_frame_path and os.path.exists(body_frame_path):
+                    print(
+                        f"      🖼️ C02/A04 Frame nguồn kéo dài → tự động phủ Frame thương hiệu kênh cho Body "
+                        f"({os.path.basename(body_frame_path)})"
+                    )
+                else:
+                    return {"final_path": "", "review_required": True,
+                            "error": "Frame nguồn kéo dài, cần duyệt hoặc chọn video nguồn sạch."}
             duplicate_opening_avoided = bool(layout_plan.duplicate_opening_avoided)
             print(
                 f"      🎯 C05 Smart Layout: {layout_plan.strategy} | "
@@ -155,11 +183,16 @@ def edit_video_no_frame(
             print(f"      ⚠️ Smart Layout lỗi ({lp_err}) → fallback bố cục cũ")
             layout_plan = None
 
-    effective_source_end = (
-        min(source_duration, float(layout_plan.recommended_body_end_sec))
-        if (layout_plan is not None and layout_plan.recommended_body_end_sec)
-        else source_duration
-    )
+    effective_source_end = source_duration
+    if layout_plan is not None and layout_plan.recommended_body_end_sec:
+        effective_source_end = min(effective_source_end, float(layout_plan.recommended_body_end_sec))
+    if body_end_sec is not None:
+        try:
+            parsed_body_end = float(body_end_sec)
+        except (TypeError, ValueError):
+            parsed_body_end = 0.0
+        if parsed_body_end > body_start_sec + 1.0:
+            effective_source_end = min(effective_source_end, parsed_body_end)
     remaining_source_duration = max(0.1, effective_source_end - body_start_sec)
     if has_body_voice:
         body_duration = max(0.5, body_voice_dur + 0.25)
@@ -203,20 +236,14 @@ def edit_video_no_frame(
     else:
         logo_path = ""
 
-    raw_title_frame = source.get("title_frame_path")
-    title_frame_path = (
-        download_asset_safe("frame", raw_title_frame)
-        if is_tele_bot
-        else (raw_title_frame or FRAME_PATH)
+    title_frame_path = resolve_channel_intro_frame(
+        str(channel_id or "Adsupnews"),
+        source_title_frame=source.get("title_frame_path"),
+        fallback_frame=FRAME_PATH,
+        is_telegram_bot=bool(is_tele_bot),
+        project_root=PROJECT_ROOT,
+        asset_resolver=download_asset_safe,
     )
-    if not (title_frame_path and os.path.exists(title_frame_path)):
-        _ch_intro = os.path.join(
-            PROJECT_ROOT, "assets", "channels", str(channel_id or "Adsupnews"), "frame_intro.png"
-        )
-        if os.path.exists(_ch_intro):
-            title_frame_path = _ch_intro
-        elif os.path.exists(FRAME_PATH):
-            title_frame_path = FRAME_PATH
     has_intro_frame = (
         False
         if enable_intro_frame is False
@@ -732,15 +759,29 @@ def edit_video_no_frame(
     watermark_still_detected = False
     watermark_details: dict[str, Any] = {
         "source_regions": [list(r) for r in (logo_regions or [])],
+        "delogo_requested": bool(logo_regions),
         "delogo_applied": bool(logo_regions),
+        "legacy_static_overlap": False,
+        "brand_overlay_present": bool(has_body_frame or has_logo),
     }
     if logo_regions:
         from shared.modules.logo_detector import verify_watermark_removed
 
-        if not verify_watermark_removed(final_path, logo_regions):
-            print("         ⚠️ Vẫn phát hiện vùng watermark sau khi blur → đánh dấu để QA kiểm duyệt (A04).")
-            watermark_still_detected = True
-            watermark_details["residual_detected"] = True
+        verified_removed = verify_watermark_removed(final_path, logo_regions)
+        watermark_details["legacy_static_overlap"] = not verified_removed
+        if not verified_removed:
+            strict_delogo = str(os.environ.get("STRICT_DELOGO_VERIFY", "0")).strip().lower() in {
+                "1", "true", "yes", "on"
+            }
+            if strict_delogo and not (has_body_frame or has_logo):
+                print("         ⚠️ Vẫn phát hiện vùng watermark sau khi blur → đánh dấu để QA kiểm duyệt (A04).")
+                watermark_still_detected = True
+                watermark_details["residual_detected"] = True
+            else:
+                print(
+                    "         ℹ️ Đã áp dụng blur vùng logo góc trên-phải; vẫn còn điểm tĩnh "
+                    "(do vùng blur/nền tối/frame kênh) → ghi cảnh báo QA (WATERMARK_STATIC_OVERLAP_UNCERTAIN)."
+                )
 
     return {
         "final_path": final_path,

@@ -32,8 +32,10 @@ import numpy as np
 
 from shared.core.ffmpeg_utils import ffprobe_command, resolve_ffmpeg_binary
 
+from shared.infra.paths import VIDEO_VECTORS_JSON
+
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-DEFAULT_VIDEO_VECTOR_STORE_PATH = os.path.join(PROJECT_ROOT, "data", "video_vectors.json")
+DEFAULT_VIDEO_VECTOR_STORE_PATH = str(VIDEO_VECTORS_JSON)
 
 _STORE_LOCK = threading.RLock()
 NUM_SAMPLE_FRAMES = 10
@@ -283,15 +285,24 @@ def _save_video_store(items: list[dict[str, Any]], store_path: str = DEFAULT_VID
             pass
 
 
+def _norm_channel_id(channel_id: Any) -> str:
+    return str(channel_id or "").strip().lstrip("@").lower()
+
+
 def check_duplicate_video_vector(
     video_path: str,
     *,
     video_url: str = "",
     channel_id: str = "",
+    scope: str = "global",
     threshold: float = 0.84,
     store_path: str = DEFAULT_VIDEO_VECTOR_STORE_PATH,
 ) -> tuple[VideoVectorMatchResult, dict[str, Any] | None]:
     """Băm video thành Vector và đối chiếu với kho video đã làm.
+
+    - ``scope="global"`` (mặc định): chống trùng hình ảnh trên toàn bộ hệ thống.
+    - ``scope="channel"``: chỉ đối chiếu với các video đã làm trên **cùng kênh** ``channel_id``
+      (cho phép đảo kênh khác ngách nhưng tuyệt đối chặn trùng 2 video trên 1 kênh, kể cả từ nguồn khác).
 
     Trả về ``(match_result, computed_signature)`` để nếu không trùng thì tái sử dụng
     luôn ``computed_signature`` lúc lưu sau khi làm xong (không cần băm lại lần 2).
@@ -301,15 +312,37 @@ def check_duplicate_video_vector(
         return VideoVectorMatchResult(False, 0.0), None
 
     stored = _load_video_store(store_path=store_path)
+    clean_channel = _norm_channel_id(channel_id)
+    clean_url = str(video_url or "").strip()
     best_sim = 0.0
     for item in reversed(stored):
+        item_ch = _norm_channel_id(item.get("channel_id"))
+        if scope == "channel" and clean_channel:
+            if item_ch != clean_channel:
+                continue
+        item_url = str(item.get("url") or "").strip()
+        if clean_url and item_url and item_url == clean_url:
+            return (
+                VideoVectorMatchResult(
+                    is_duplicate=True,
+                    similarity=1.0,
+                    matched_url=item_url,
+                    matched_channel=str(item.get("channel_id") or ""),
+                    reason=(
+                        f"Trùng URL video đã làm trên kênh @{clean_channel}"
+                        if scope == "channel" and clean_channel
+                        else "Trùng URL video đã làm"
+                    ),
+                ),
+                sig,
+            )
         is_dup, sim, reason = compare_video_signatures(sig, item, threshold=threshold)
         if is_dup:
             return (
                 VideoVectorMatchResult(
                     is_duplicate=True,
                     similarity=sim,
-                    matched_url=str(item.get("url") or ""),
+                    matched_url=item_url,
                     matched_channel=str(item.get("channel_id") or ""),
                     reason=reason,
                 ),
@@ -349,8 +382,18 @@ def record_processed_video_vector(
     with _STORE_LOCK:
         items = _load_video_store(store_path=store_path)
         clean_url = record["url"]
+        norm_ch = _norm_channel_id(record["channel_id"])
         if clean_url:
-            items = [x for x in items if str(x.get("url") or "").strip() != clean_url]
+            # Chỉ thay thế bản ghi trùng CẢ (url, channel_id) để khi đảo cùng 1 URL sang kênh B
+            # không làm mất dấu vân tay hình ảnh của kênh A.
+            items = [
+                x
+                for x in items
+                if not (
+                    str(x.get("url") or "").strip() == clean_url
+                    and _norm_channel_id(x.get("channel_id")) == norm_ch
+                )
+            ]
         items.append(record)
         _save_video_store(items, store_path=store_path)
     return record

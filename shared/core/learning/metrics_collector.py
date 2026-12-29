@@ -26,8 +26,10 @@ from shared.core.production_ledger import (
 )
 
 
+from shared.infra.paths import ANALYTICS_SNAPSHOTS_JSON
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_SYNCED_METRICS_PATH = PROJECT_ROOT / "data" / "analytics_synced_snapshots.json"
+DEFAULT_SYNCED_METRICS_PATH = ANALYTICS_SNAPSHOTS_JSON
 DEFAULT_ANALYTICS_BASE_URL = "http://127.0.0.1:4000"
 
 # Bảng ánh xạ chuẩn giữa id_tiktok trên Adsup Central Hub <-> username/channelId trên TikTok Analytics Dashboard

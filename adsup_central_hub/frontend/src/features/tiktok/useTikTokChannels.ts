@@ -197,6 +197,64 @@ export function useTikTokChannels({
     }));
   };
 
+  const handleChannelIntroVideoSettings = (
+    channelIdx: number,
+    updates: Record<string, number | string>
+  ) => {
+    setAccounts(prev => prev.map(acc => {
+      if (acc.tiktok_id !== selectedAccountId) return acc;
+      const channels = (acc.channels || []).map((channel: any, idx: number) => {
+        if (idx !== channelIdx) return channel;
+        return {
+          ...channel,
+          render_settings: {
+            ...(channel.render_settings || {}),
+            title_settings: {
+              source_start: 2.0,
+              source_end: 5.0,
+              zoom_factor: 1.0,
+              manual_x_offset: 0,
+              manual_y_offset: 100,
+              fill_mode: 'auto',
+              ...(channel.render_settings?.title_settings || {}),
+              ...updates,
+            }
+          }
+        };
+      });
+      return { ...acc, channels };
+    }));
+  };
+
+  const handleChannelContentVideoSettings = (
+    channelIdx: number,
+    updates: Record<string, number | string>
+  ) => {
+    setAccounts(prev => prev.map(acc => {
+      if (acc.tiktok_id !== selectedAccountId) return acc;
+      const channels = (acc.channels || []).map((channel: any, idx: number) => {
+        if (idx !== channelIdx) return channel;
+        return {
+          ...channel,
+          render_settings: {
+            ...(channel.render_settings || {}),
+            content_settings: {
+              source_start: 10.0,
+              source_end: 'auto',
+              zoom_factor: 1.05,
+              manual_x_offset: 0,
+              manual_y_offset: -11,
+              fill_mode: 'auto',
+              ...(channel.render_settings?.content_settings || {}),
+              ...updates,
+            }
+          }
+        };
+      });
+      return { ...acc, channels };
+    }));
+  };
+
   const handleChannelEditMode = (
     channelIdx: number,
     editMode: 'Có Frame Full (Tiktok)' | 'Frame Intro + Gốc (Giống FB)',
@@ -245,10 +303,10 @@ export function useTikTokChannels({
       body: JSON.stringify({ channels: sanitizedChannels })
     }).then(res => res.json()).then(data => {
       if (data.status === 'success') {
-        alert(`Đã lưu bố cục và khóa tắt karaoke cho nguồn #${channelIdx + 1}.`);
+        alert(`Đã lưu bố cục Video & Chữ cho nguồn #${channelIdx + 1}.`);
         fetchAccounts();
       } else {
-        alert('Lỗi lưu bố cục chữ: ' + (data.error || 'Không rõ lỗi'));
+        alert('Lỗi lưu bố cục: ' + (data.error || 'Không rõ lỗi'));
       }
     });
   };
@@ -345,6 +403,8 @@ export function useTikTokChannels({
     handleChannelSubtitleFontSize,
     handleChannelTitleSettings,
     handleChannelContentSettings,
+    handleChannelIntroVideoSettings,
+    handleChannelContentVideoSettings,
     handleSaveChannelRenderSettings,
     handleApplySubtitleToAllChannels,
     handleApplyTitleToAllChannels,

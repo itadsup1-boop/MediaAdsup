@@ -56,6 +56,7 @@ def retry_pending_sheet_results(ctx, sheet_url: str, state: dict) -> int:
         from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
 
         pending_scope = evaluate_domestic_life_scope(
+            channel_id=item.get("channel_id", ""),
             title=str(item.get("title") or item.get("title_key") or ""),
             url=str(item.get("candidate_url") or item.get("source_url") or ""),
             source_type="tiktok",
@@ -190,6 +191,7 @@ def upload_and_publish_video(
     from shared.core.editorial.domestic_scope import evaluate_final_publish_scope
 
     final_scope = evaluate_final_publish_scope(
+        channel_id=target_tid,
         ai_result=ai_result,
         title=str(row_data.get("title_text") or ""),
         caption=caption,
@@ -244,6 +246,7 @@ def upload_and_publish_video(
             preserved_path = ""
 
     ctx.enqueue_pending_result({
+        "channel_id": target_tid,
         "candidate_url": vid_url,
         "title_key": candidate.get("title_key", ""),
         "source_url": src_url,
@@ -345,7 +348,7 @@ def upload_and_publish_video(
         if notify_new_video(
             channel_id=target_tid,
             row_index=row_data["row"],
-            title=row_data["title_text"],
+            title=str(ai_result.get("title_tiktok") or row_data["title_text"] or ""),
             drive_link=drv_link,
         ):
             ctx.logger.info(f"   📮 Đã gửi tool_tk đăng ngay (kênh {target_tid}).")

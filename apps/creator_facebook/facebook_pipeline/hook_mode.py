@@ -269,6 +269,8 @@ def build_hook_prompt(
             "- QUY TẮC B04 CỐT LÕI (CHỐNG VIẾT VÔ NGHĨA): Phải nêu thẳng CHỦ THỂ + SỰ VIỆC/CẢNH TƯỢNG CỤ THỂ + ĐỊA ĐIỂM/CON SỐ (nếu có) ngay trong câu hook để người xem hiểu ngay vì sao đáng xem.\n"
             "  + Cấm tuyệt đối câu mơ hồ rỗng nghĩa không nói rõ chuyện gì: 'Khoảnh khắc đáng chú ý...', 'Diễn biến bất ngờ...', 'Đang gây xôn xao mạng xã hội...', 'Khiến ai xem cũng phải ngỡ ngàng...'.\n"
             "  + Ví dụ: thay 'Khoảnh khắc đáng chú ý đang gây xôn xao' bằng 'Mây vàng phủ kín đỉnh núi lúc hoàng hôn ngay giữa thành phố Lai Châu'.\n"
+            "Người xem tắt âm thanh vẫn phải hiểu ai làm gì và điều gì đáng xem ngay từ title_tiktok. "
+            "Nếu đặt câu hỏi, hãy nêu rõ tình huống hoặc luật chơi trước. Tránh câu đố thiếu dữ kiện. "
             "- Viết câu `hook` súc tích, thu hút, KHÔNG chép y hệt `title_tiktok` và TUYỆT ĐỐI KHÔNG bịa thêm dữ kiện ngoài caption/lời thoại/video.\n"
             "- Áp dụng ưu tiên các bài học hiệu suất & mẫu Hook thắng/flop mà Hermes tự học bên dưới (nếu có) để quyết định góc mở và cách dẫn.\n"
             "- LẰN RANH ĐỎ AN TOÀN BẮT BUỘC:\n"
@@ -404,6 +406,7 @@ def prepare_hook_content(
     from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
 
     hook_scope = evaluate_domestic_life_scope(
+        channel_id=channel_id,
         title=str(content.get("title_tiktok") or ""),
         hook=final_hook,
         description=caption,

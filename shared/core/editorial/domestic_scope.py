@@ -1,4 +1,4 @@
-"""P0 Mandatory Editorial Scope Guard — Chỉ làm tin đời sống trong nước (Việt Nam).
+"""P0 Mandatory Editorial Scope Guard — Tin trong nước và thể thao quốc tế riêng cho adsup_sport.
 
 Áp dụng cho MỌI kênh, MỌI nguồn (TikTok Matrix, Facebook Page/Group, YouTube Shorts,
 Video nhà báo, Bài báo), Scout, Hermes và MỌI chế độ dựng (kể cả giữ nguyên video gốc,
@@ -10,7 +10,7 @@ Quy tắc ưu tiên cao nhất (đứng trước điểm xu hướng, lượt xe
   du lịch, ẩm thực, thể thao phong trào, xe gia đình, văn hóa giải trí Việt, chăm sóc cá nhân).
 - LOẠI trên toàn hệ thống (`REJECT`): Chính trị, nhân vật/phát ngôn chính trị, hoạt động/phát ngôn
   cơ quan nhà nước, chỉ đạo điều hành, chính sách, dự thảo, văn bản pháp luật, thủ tục hành chính,
-  giải thích quy định, xử phạt, vụ án, điều tra, xét xử, tranh chấp pháp lý, hoặc tin xảy ra ở nước ngoài.
+  giải thích quy định, xử phạt, vụ án, điều tra, xét xử, tranh chấp pháp lý, hoặc tin nước ngoài ngoài phạm vi thể thao của adsup_sport.
   KHÔNG chuyển sang kênh khác, KHÔNG đổi tiêu đề để lách luật.
 - BÀI LẪN CHỦ ĐỀ / THIẾU DỮ KIỆN: Nếu phải dựa vào yếu tố bị loại ở BẤT KỲ trường nào
   (tiêu đề, mô tả, toàn văn, lời thoại gốc, chữ trong hình OCR, phụ đề) -> `REJECT` cả bài.
@@ -67,6 +67,13 @@ def _phrase_pattern(phrase: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![0-9a-zà-ỹđ]){escaped}(?![0-9a-zà-ỹđ])", re.IGNORECASE)
 
 
+def _combined_phrase_pattern(phrases: Iterable[str]) -> re.Pattern[str]:
+    """Gộp danh sách cụm từ vào 1 regex kiểm tra nhanh ở mức C (100% tương đương về biên từ)."""
+    ordered = sorted({_norm(p) for p in phrases if _norm(p)}, key=len, reverse=True)
+    body = "|".join(re.escape(p) for p in ordered)
+    return re.compile(rf"(?<![0-9a-zà-ỹđ])(?:{body})(?![0-9a-zà-ỹđ])", re.IGNORECASE)
+
+
 # ---------------------------------------------------------------------------
 # 1. Context-aware non-legal / non-policy exemptions (stripped BEFORE checking)
 # ---------------------------------------------------------------------------
@@ -109,9 +116,37 @@ CONTEXT_EXEMPTION_PHRASES: tuple[str, ...] = (
     "quyết định sống một mình",
     "quyết định đổi nghề",
     "quyết định khởi nghiệp",
+    "mô hình quân sự",
+    "mô hình xe quân sự",
+    "mô hình xe tăng",
+    "xe tăng mô hình",
+    "mô hình máy bay quân sự",
+    "đồ chơi quân sự",
+    "đồ chơi xe tăng",
+    "trò chơi quân sự",
+    "màu quân sự",
+    "kiểu quân sự",
+    "phong cách quân sự",
+    "thời trang quân sự",
+    "hỗ trợ học phí",
+    "tiền học phí",
+    "đóng học phí",
+    "lo học phí",
+    "nộp học phí",
+    "trang trải học phí",
+    "miễn học phí cho em",
+    "nhờ công an trao trả",
+    "nhờ công an tìm chủ nhân",
+    "công an trao trả",
+    "bàn giao cho công an để trả lại",
+    "cảnh sát phòng cháy",
+    "cảnh sát pccc",
+    "công an phòng cháy",
+    "lực lượng phòng cháy chữa cháy",
 )
 
 _EXEMPTION_RES = [(p, _phrase_pattern(p)) for p in CONTEXT_EXEMPTION_PHRASES]
+_EXEMPTION_ANY_RE = _combined_phrase_pattern(CONTEXT_EXEMPTION_PHRASES)
 
 
 # ---------------------------------------------------------------------------
@@ -388,6 +423,13 @@ _BLOCKED_PATTERNS: dict[str, list[tuple[str, re.Pattern[str]]]] = {
     group: [(phrase, _phrase_pattern(phrase)) for phrase in phrases]
     for group, phrases in BLOCKED_RULE_GROUPS.items()
 }
+_BLOCKED_GROUP_ANY_RE: dict[str, re.Pattern[str]] = {
+    group: _combined_phrase_pattern(phrases)
+    for group, phrases in BLOCKED_RULE_GROUPS.items()
+}
+_ALL_BLOCKED_ANY_RE = _combined_phrase_pattern(
+    phrase for phrases in BLOCKED_RULE_GROUPS.values() for phrase in phrases
+)
 
 # Soft / ambiguous cues that require human REVIEW (never auto-publish blindly)
 AMBIGUOUS_REVIEW_PHRASES: tuple[str, ...] = (
@@ -414,6 +456,7 @@ AMBIGUOUS_REVIEW_PHRASES: tuple[str, ...] = (
     "tuyển sinh",
 )
 _AMBIGUOUS_PATTERNS = [(p, _phrase_pattern(p)) for p in AMBIGUOUS_REVIEW_PHRASES]
+_AMBIGUOUS_ANY_RE = _combined_phrase_pattern(AMBIGUOUS_REVIEW_PHRASES)
 
 # Explicit Vietnam domestic context signals
 DOMESTIC_VIETNAM_SIGNALS: tuple[str, ...] = (
@@ -481,6 +524,7 @@ DOMESTIC_VIETNAM_SIGNALS: tuple[str, ...] = (
     "đời sống",
 )
 _DOMESTIC_PATTERNS = [(p, _phrase_pattern(p)) for p in DOMESTIC_VIETNAM_SIGNALS]
+_DOMESTIC_ANY_RE = _combined_phrase_pattern(DOMESTIC_VIETNAM_SIGNALS)
 
 # Foreign / non-Vietnam location & entity signals (rejected unless anchored to Vietnam domestic life)
 FOREIGN_EVENT_SIGNALS: tuple[str, ...] = (
@@ -549,6 +593,7 @@ FOREIGN_EVENT_SIGNALS: tuple[str, ...] = (
     "fed",
 )
 _FOREIGN_PATTERNS = [(p, _phrase_pattern(p)) for p in FOREIGN_EVENT_SIGNALS]
+_FOREIGN_ANY_RE = _combined_phrase_pattern(FOREIGN_EVENT_SIGNALS)
 
 # Explicit Vietnam place anchors (stronger than generic everyday words when checking foreign vs domestic)
 STRONG_VIETNAM_PLACE_SIGNALS: tuple[str, ...] = (
@@ -692,8 +737,34 @@ STATE_OFFICIAL_DOMAINS = (
 )
 
 
+# The exception is channel-specific and covers geography only. Never
+# infer the channel from the title, a URL, or a generated script.
+_SPORT_TERMS = re.compile(
+    r"\b(?:thể thao|the-thao|bong-da|bóng đá|bóng rổ|bóng chuyền|bóng bàn|bóng chày|bóng bầu dục|"
+    r"cầu lông|tennis|quần vợt|pickleball|điền kinh|chạy bộ|marathon|bơi lội|đua xe|đua f1|"
+    r"golf|boxing|quyền anh|võ thuật|mma|ufc|olympic|esports?|cờ vua|billiards|"
+    r"ngoại hạng anh|premier league|champions league|world cup|la liga|laliga|serie a|"
+    r"bundesliga|cúp c1|europa league|ligue 1|nba|nfl|atp|wta|grand slam|fifa|uefa|"
+    r"cầu thủ|thủ môn|tiền đạo|hậu vệ|tiền vệ|huấn luyện viên|hlv|vận động viên|"
+    r"tay vợt|võ sĩ|ghi bàn|bàn thắng|pha cứu thua|sút phạt|hat-trick|penalty|"
+    r"trận đấu|vòng bảng|huy chương|football|soccer|basketball|bàn gỡ|chuyển nhượng|giải đấu|tỉ số|tỷ số|bóng chày|cúp c1|vô địch|trọng tài|cú đúp|kiến tạo|cứu thua|gôn|quần vợt|đua xe đạp)\b", re.I
+)
+
+
+def _sport_story(channel_id, text):
+    if str(channel_id or "").strip().lstrip("@").lower() != "adsup_sport":
+        return False
+    if _SPORT_TERMS.search(text):
+        return True
+    clubs = re.findall(r"\b(?:al nassr|real madrid|barcelona|manchester united|man city|arsenal|liverpool|psg|chelsea|bayern munich|man utd|inter miami)\b", text, re.I)
+    return bool(clubs and (len(set(clubs)) > 1 or re.search(
+        r"\b(?:thắng|thua|hòa|hoà|đánh bại|ngược dòng|đội hình|chiêu mộ|ký hợp đồng|sân nhà|vào chung kết|\d+[-:]\d+)\b", text, re.I
+    )))
+
+
 def evaluate_source_category_scope(
     *,
+    channel_id: str = "",
     url: str = "",
     category: str = "",
     label: str = "",
@@ -720,8 +791,17 @@ def evaluate_source_category_scope(
             )
 
     # 2. Trang chủ tổng hợp của báo/portal (không đi vào chuyên mục cụ thể) -> LOẠI khỏi tự động
+    # Riêng luồng phát hiện video ngắn báo chí (`source_type="vnego"`: `discover`, `/vne-go`,
+    # `/video.htm`, `/video/moi-nhat.htm`, `/video/tin-nong.htm`) được phép quét làm nguồn đầu vào
+    # vì 100% video vẫn bắt buộc đi qua lớp lọc P0 từng bài (pre_download / pre_render / pre_publish).
+    is_vnego_discovery_feed = st == "vnego" and (
+        path in {"/vne-go", "/video.htm", "/video/moi-nhat.htm", "/video/tin-nong.htm"}
+        or _norm(category) in {"discover", "moi-nhat", "tin-nong", "mới nhất", "tin nóng"}
+    )
     if any(host == p or host.endswith(f".{p}") for p in NEWS_PORTAL_HOSTS):
-        if path in {"", "/", "/home", "/index.html", "/index.htm", "/vne-go", "/video.htm"}:
+        if path in {"", "/", "/home", "/index.html", "/index.htm"} or (
+            not is_vnego_discovery_feed and path in {"/vne-go", "/video.htm"}
+        ):
             return ScopeDecision(
                 decision="REJECT",
                 passed=False,
@@ -731,6 +811,20 @@ def evaluate_source_category_scope(
                 evidence=({"field": "url", "matched": path or "/", "rule": "general_homepage"},),
                 requires_item_filter=True,
             )
+
+    if is_vnego_discovery_feed:
+        return ScopeDecision(
+            decision="ALLOW",
+            passed=True,
+            stage="source_category",
+            primary_category="",
+            reason=(
+                "Luồng phát hiện video ngắn báo chí — bắt buộc kiểm tra phạm vi đời sống "
+                "trong nước ở cấp từng bài trước tải, trước dựng và trước đăng."
+            ),
+            requires_item_filter=True,
+            community_discovery_only=False,
+        )
 
     # 3. Chuyên mục bị loại (chính trị, pháp luật, thời sự, quốc tế, thế giới, tin nóng, discover)
     surfaces = [
@@ -743,6 +837,10 @@ def evaluate_source_category_scope(
             continue
         for bad in BLOCKED_CATEGORY_SLUGS_OR_KEYWORDS:
             bad_norm = _norm(bad)
+            if bad_norm in {"quoc-te", "quốc tế", "the-gioi", "thế giới"} and _sport_story(
+                channel_id, " ".join(value for _, value in surfaces)
+            ):
+                continue
             if bad_norm in val:
                 return ScopeDecision(
                     decision="REJECT",
@@ -785,6 +883,8 @@ def evaluate_source_category_scope(
 # 4. Item-Level Content Scope Classifier (Pre-download / Pre-render / Pre-publish / Hermes)
 # ---------------------------------------------------------------------------
 def _strip_exemptions(text_norm: str) -> tuple[str, list[str]]:
+    if not text_norm or not _EXEMPTION_ANY_RE.search(text_norm):
+        return text_norm, []
     cleaned = text_norm
     found: list[str] = []
     for phrase, pat in _EXEMPTION_RES:
@@ -794,8 +894,207 @@ def _strip_exemptions(text_norm: str) -> tuple[str, list[str]]:
     return re.sub(r"\s+", " ", cleaned).strip(), found
 
 
+_TRAFFIC_VEHICLE_RE = re.compile(
+    r"(?<![0-9a-zà-ỹđ])("
+    r"ôtô|ô tô|xe ô tô|xe hơi|xe máy|xe tải|xe container|xe con|xe bán tải|bán tải|"
+    r"xe khách|xe buýt|xe ben|xe bồn|xe ba gác|xe điện|tài xế|lái xe|camera hành trình"
+    r")(?![0-9a-zà-ỹđ])",
+    re.IGNORECASE,
+)
+_TRAFFIC_SITUATION_RE = re.compile(
+    r"(?<![0-9a-zà-ỹđ])("
+    r"tình huống giao thông|kỹ năng lái xe|camera hành trình|"
+    r"đâm|tông|húc|va chạm|ngã xe|ngã ra đường|tạt đầu|vượt ẩu|vượt lên|"
+    r"lấn làn|chệch làn|nhập làn|chuyển làn|phanh gấp|quay đầu|vòng xoay|vòng xuyến|"
+    r"ngã tư|giao lộ|đánh lái|ép sát|trượt|lao vào|lao lên|lao xuống|cắt mặt|"
+    r"ngược chiều|đường hẹp|đường trơn|dải phân cách|dồn toa|tai nạn liên hoàn|mất lái"
+    r")(?![0-9a-zà-ỹđ])",
+    re.IGNORECASE,
+)
+_TRAFFIC_FOOTNOTE_STRIP_RES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (label, _phrase_pattern(phrase))
+    for label, phrase in (
+        ("nghị định 168/2024", "nghị định 168/2024"),
+        ("nghị định 168", "nghị định 168"),
+        ("nghị định 100/2019", "nghị định 100/2019"),
+        ("nghị định 100", "nghị định 100"),
+        ("nghị định", "nghị định"),
+        ("luật trật tự an toàn giao thông", "luật trật tự an toàn giao thông"),
+        ("luật giao thông", "luật giao thông"),
+        ("bị xử phạt", "bị xử phạt"),
+        ("xử phạt", "xử phạt"),
+        ("bị phạt tiền", "bị phạt tiền"),
+        ("phạt tiền", "phạt tiền"),
+        ("bị phạt hành chính", "bị phạt hành chính"),
+        ("phạt hành chính", "phạt hành chính"),
+        ("phạt nguội", "phạt nguội"),
+        ("tước giấy phép lái xe", "tước giấy phép lái xe"),
+        ("tước bằng lái", "tước bằng lái"),
+        ("trừ điểm giấy phép lái xe", "trừ điểm giấy phép lái xe"),
+        ("trừ điểm bằng lái", "trừ điểm bằng lái"),
+        ("mức phạt", "mức phạt"),
+        ("theo quy định", "theo quy định"),
+        ("sai quy định", "sai quy định"),
+        ("quy định", "quy định"),
+        ("pháp luật", "pháp luật"),
+        ("bồi thường thiệt hại về mặt dân sự", "bồi thường thiệt hại về mặt dân sự"),
+        ("trách nhiệm dân sự", "trách nhiệm dân sự"),
+    )
+)
+
+
+def _is_traffic_situation_clip(
+    *,
+    channel_id: str,
+    title: str,
+    description: str,
+    body: str,
+    category: str,
+    url: str,
+    source_type: str,
+) -> bool:
+    """True when the item is a real-life dashcam/traffic-situation clip (e.g. VnExpress Tình huống).
+
+    NEVER matches policy/fine announcements, CSGT enforcement news, or crime/prosecution articles
+    because the title/description must be clean of ALL blocked groups first.
+    """
+    ch_norm = _norm(channel_id).lstrip("@")
+    st_norm = _norm(source_type)
+    url_norm = _norm(url)
+    cat_norm = _norm(category)
+    is_car_or_article_context = (
+        ch_norm == "gbn.car.24h"
+        or st_norm == "article"
+        or "/oto-xe-may" in url_norm
+        or "tình huống" in cat_norm
+        or "xe" in cat_norm
+    )
+    if not is_car_or_article_context:
+        return False
+
+    title_norm = _norm(title)
+    desc_norm = _norm(description)
+    td_norm = f"{title_norm} {desc_norm}".strip()
+    if not td_norm:
+        return False
+
+    # Title/description must NOT contain any blocked politics/agency/law/fine/crime phrase.
+    if _ALL_BLOCKED_ANY_RE.search(title_norm):
+        return False
+    if _FOLDED_BLOCK.search(_fold(title_norm)):
+        return False
+    for grp in ("politics_and_officials", "crime_court_and_legal_dispute"):
+        if _BLOCKED_GROUP_ANY_RE[grp].search(desc_norm):
+            return False
+
+    body_norm = _norm(body)
+    has_explicit_section = any(
+        marker in body_norm or marker in cat_norm or marker in url_norm
+        for marker in (
+            "tình huống giao thông",
+            "kỹ năng lái xe",
+            "camera hành trình",
+            "/dien-dan/tinh-huong",
+        )
+    )
+    has_vehicle = bool(_TRAFFIC_VEHICLE_RE.search(td_norm))
+    has_incident = bool(_TRAFFIC_SITUATION_RE.search(td_norm))
+    return has_vehicle and (has_incident or has_explicit_section)
+
+
+def _strip_traffic_footnote_phrases(text_norm: str) -> tuple[str, list[str]]:
+    cleaned = text_norm
+    found: list[str] = []
+    for label, pat in _TRAFFIC_FOOTNOTE_STRIP_RES:
+        if pat.search(cleaned):
+            if label not in found:
+                found.append(label)
+            cleaned = pat.sub(" ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip(), found
+
+
+_INCIDENTAL_CIVIC_REVIEW_PHRASES = frozenset({
+    "học phí",
+    "công an",
+    "cảnh sát",
+    "chính quyền",
+    "cơ quan chức năng",
+    "quy định",
+})
+_INCIDENTAL_SECONDARY_FIELDS = frozenset({
+    "description",
+    "body",
+    "transcript",
+    "subtitle_text",
+    "script_voice",
+    "full_voice_over",
+    "caption",
+    "voice_script",
+})
+_INCIDENTAL_UNSAFE_TITLE_RE = re.compile(
+    r"(?<![0-9a-zà-ỹđ])("
+    r"tấn công|dùng dao|đâm người|chém người|cướp|trộm cắp|nghi phạm|truy bắt|bắt giữ|"
+    r"đồn công an|công an|cảnh sát|csgt|kiện|tranh chấp|khiếu nại|tố cáo|điều tra|"
+    r"xử phạt|mức phạt|phạt nguội|chính sách|nghị định|thông tư|luật|tuyển sinh|thay đổi học phí"
+    r")(?![0-9a-zà-ỹđ])",
+    re.IGNORECASE,
+)
+_INCIDENTAL_SAFE_TITLE_RE = re.compile(
+    r"(?<![0-9a-zà-ỹđ])("
+    r"trả lại|nhặt được|chuyển khoản nhầm|chuyển nhầm|người tốt|việc tốt|tử tế|cứu người|"
+    r"nữ sinh|học sinh|sinh viên|gia đình|bơ vơ|hoàn cảnh|mồ côi|tấm lòng|"
+    r"cháy|hỏa hoạn|sạt lở|đào xới|ổ gà|sụt lún|ngập|mưa lớn|bắt cóc online|giữ bình tĩnh|kỹ năng|"
+    r"đường nông thôn|quốc lộ|xưởng gỗ|khu dân cư|tài xế|xe công nghệ"
+    r")(?![0-9a-zà-ỹđ])",
+    re.IGNORECASE,
+)
+
+
+def _is_incidental_domestic_life_review_exempt(
+    *,
+    title: str,
+    description: str,
+    review_evidence: list[dict[str, str]],
+    is_traffic_clip: bool,
+) -> bool:
+    """Allow genuine Vietnamese everyday-life / human-interest / civil-incident stories
+    whose title is completely clean and where an incidental civic word (e.g. 'công an'
+    helping return mis-transferred money, 'học phí' in a student-hardship story, or
+    'cơ quan chức năng' / 'chính quyền' in a civil fire/road-hazard story) only appears
+    in secondary narrative text — never when the title/description involves crime,
+    enforcement, legal disputes, or policy.
+    """
+    if not review_evidence:
+        return False
+    if any(
+        e.get("field") not in _INCIDENTAL_SECONDARY_FIELDS
+        or e.get("matched") not in _INCIDENTAL_CIVIC_REVIEW_PHRASES
+        for e in review_evidence
+    ):
+        return False
+    title_norm = _norm(title)
+    desc_norm = _norm(description)
+    if not title_norm:
+        return False
+    if _INCIDENTAL_UNSAFE_TITLE_RE.search(title_norm):
+        return False
+    # Violent crime / enforcement cues in description must NEVER be exempted.
+    if re.search(
+        r"(?<![0-9a-zà-ỹđ])(dùng dao|tấn công|nghi phạm|truy bắt|bắt giữ|đâm người|cướp tài sản|xử phạt|mức phạt)(?![0-9a-zà-ỹđ])",
+        desc_norm,
+        re.IGNORECASE,
+    ):
+        return False
+    return bool(
+        is_traffic_clip
+        or _INCIDENTAL_SAFE_TITLE_RE.search(title_norm)
+        or _LIFE_TOPIC.search(title_norm)
+    )
+
+
 def evaluate_domestic_life_scope(
     *,
+    channel_id: str = "",
     title: str = "",
     description: str = "",
     body: str = "",
@@ -851,6 +1150,29 @@ def evaluate_domestic_life_scope(
                     evidence=({"field": "url", "matched": host, "rule": "state_official_domain"},),
                 )
 
+    is_traffic_clip = _is_traffic_situation_clip(
+        channel_id=channel_id,
+        title=title,
+        description=description,
+        body=body,
+        category=category,
+        url=url,
+        source_type=source_type,
+    )
+    # Fields where a brief driving-rule/fine footnote on a real-life dashcam situation clip
+    # (e.g. VnExpress Ôtô - Tình huống) must not falsely reject the whole situation video.
+    _traffic_footnote_fields = frozenset({
+        "body",
+        "description",
+        "hook",
+        "selected_hook",
+        "script_voice",
+        "full_voice_over",
+        "subtitle_text",
+        "caption",
+        "voice_script",
+    })
+
     all_exemptions: list[str] = []
     cleaned_fields: list[tuple[str, str]] = []
     evidence: list[dict[str, str]] = []
@@ -864,20 +1186,48 @@ def evaluate_domestic_life_scope(
         for ex in exemptions:
             if ex not in all_exemptions:
                 all_exemptions.append(ex)
+        if is_traffic_clip and fname in _traffic_footnote_fields:
+            cleaned_val, tf_ex = _strip_traffic_footnote_phrases(cleaned_val)
+            for ex in tf_ex:
+                tag = f"tình huống giao thông:{ex}"
+                if tag not in all_exemptions:
+                    all_exemptions.append(tag)
         cleaned_fields.append((fname, cleaned_val))
 
+        has_any_blocked = bool(_ALL_BLOCKED_ANY_RE.search(cleaned_val))
         folded_hit = _FOLDED_BLOCK.search(_fold(cleaned_val))
-        if folded_hit and not any(p.search(cleaned_val) for pats in _BLOCKED_PATTERNS.values() for _, p in pats):
+        if folded_hit and not has_any_blocked:
             evidence.append({"field": fname, "matched": folded_hit.group(), "rule": "politics_and_officials"})
             blocked_groups_hit.append("politics_and_officials")
         # Check all hard REJECT groups on every field independently!
-        for group_name, patterns in _BLOCKED_PATTERNS.items():
-            for phrase, pat in patterns:
-                if pat.search(cleaned_val):
-                    evidence.append({"field": fname, "matched": phrase, "rule": group_name})
-                    if group_name not in blocked_groups_hit:
-                        blocked_groups_hit.append(group_name)
-                    break  # 1 clear match per group per field is sufficient evidence
+        if has_any_blocked:
+            for group_name, patterns in _BLOCKED_PATTERNS.items():
+                if not _BLOCKED_GROUP_ANY_RE[group_name].search(cleaned_val):
+                    continue
+                for phrase, pat in patterns:
+                    if pat.search(cleaned_val):
+                        evidence.append({"field": fname, "matched": phrase, "rule": group_name})
+                        if group_name not in blocked_groups_hit:
+                            blocked_groups_hit.append(group_name)
+                        break  # 1 clear match per group per field is sufficient evidence
+
+    if blocked_groups_hit:
+        # Context disambiguation: everyday craft/hobby scale-model stories (e.g. "chế mô hình xe tăng")
+        # whose transcript casually mentions "quân sự" (e.g. "sơn kiểu xe quân sự") should not be
+        # false-positive rejected as politics/war when no other blocked term is present.
+        title_desc_norm = _norm(f"{title} {description}")
+        is_craft_model_story = any(
+            tok in title_desc_norm for tok in ("mô hình", "đồ chơi", "thủ công", "tự chế", "chế tạo mô hình")
+        )
+        only_standalone_military = (
+            bool(evidence)
+            and all(e.get("matched") == "quân sự" and e.get("field") != "title" for e in evidence)
+            and blocked_groups_hit == ["politics_and_officials"]
+        )
+        if is_craft_model_story and only_standalone_military:
+            all_exemptions.append("mô hình/đồ chơi nhắc 'quân sự'")
+            evidence.clear()
+            blocked_groups_hit.clear()
 
     if blocked_groups_hit:
         primary = blocked_groups_hit[0]
@@ -902,8 +1252,11 @@ def evaluate_domestic_life_scope(
         )
 
     combined_cleaned = " ".join(val for _f, val in cleaned_fields).strip()
-    domestic_hits = [p for p, pat in _DOMESTIC_PATTERNS if pat.search(combined_cleaned)]
-    strong_vn_place_hits = [p for p, pat in _STRONG_VN_PLACE_PATTERNS if pat.search(combined_cleaned)]
+    domestic_hits = (
+        [p for p, pat in _DOMESTIC_PATTERNS if pat.search(combined_cleaned)]
+        if _DOMESTIC_ANY_RE.search(combined_cleaned)
+        else []
+    )
 
     # A Vietnamese point of departure does not establish the event location.
     foreign_evidence: list[dict[str, str]] = []
@@ -912,11 +1265,16 @@ def evaluate_domestic_life_scope(
             if any(tok in cleaned_val for tok in ("quốc tế", "thế giới")):
                 foreign_evidence.append({"field": fname, "matched": cleaned_val, "rule": "foreign_category"})
             continue
+        if not _FOREIGN_ANY_RE.search(cleaned_val):
+            continue
         for phrase, pat in _FOREIGN_PATTERNS:
             if pat.search(cleaned_val):
                 foreign_evidence.append({"field": fname, "matched": phrase, "rule": "foreign_or_non_vietnam"})
                 break
-    if foreign_evidence:
+    sport_exception = bool(foreign_evidence) and _sport_story(
+        channel_id, " ".join(value for name, value in cleaned_fields if name != "category")
+    )
+    if foreign_evidence and not sport_exception:
         ev_summary = ", ".join(f"{e['field']}:'{e['matched']}'" for e in foreign_evidence[:3])
         return ScopeDecision(
             decision="REJECT",
@@ -937,10 +1295,24 @@ def evaluate_domestic_life_scope(
     for fname, cleaned_val in cleaned_fields:
         if fname == "category":
             continue
+        if not _AMBIGUOUS_ANY_RE.search(cleaned_val):
+            continue
         for phrase, pat in _AMBIGUOUS_PATTERNS:
             if pat.search(cleaned_val):
                 review_evidence.append({"field": fname, "matched": phrase, "rule": "ambiguous_mixed_context"})
                 break
+    if review_evidence and _is_incidental_domestic_life_review_exempt(
+        title=title,
+        description=description,
+        review_evidence=review_evidence,
+        is_traffic_clip=is_traffic_clip,
+    ):
+        for e in review_evidence:
+            tag = f"đời sống nhắc thoáng:{e['field']}:{e['matched']}"
+            if tag not in all_exemptions:
+                all_exemptions.append(tag)
+        review_evidence.clear()
+
     if review_evidence:
         ev_summary = ", ".join(f"{e['field']}:'{e['matched']}'" for e in review_evidence[:3])
         return ScopeDecision(
@@ -977,16 +1349,9 @@ def evaluate_domestic_life_scope(
             context_exemptions=tuple(all_exemptions),
         )
 
-    if stage == "pre_publish":
-        places = set(strong_vn_place_hits) - {"người việt"}
-        places.update(set(domestic_hits) & set(DOMESTIC_VIETNAM_SIGNALS[5:DOMESTIC_VIETNAM_SIGNALS.index("đồng")]))
-        topic = _LIFE_TOPIC.search(content_cleaned) or set(domestic_hits).intersection(
-            DOMESTIC_VIETNAM_SIGNALS[DOMESTIC_VIETNAM_SIGNALS.index("v-league"):]
-        )
-        if not topic or not (places or _EXTRA_PLACES.search(content_cleaned)):
-            missing = "chủ đề đời sống" if not topic else "địa điểm tại Việt Nam"
-            return ScopeDecision("REVIEW", False, stage, "insufficient_evidence",
-                                 f"Chưa xác nhận được {missing}.", domestic_signals=tuple(domestic_hits[:6]))
+    # Keep strict REJECT checks (politics/officials/law/foreign/hidden OOS) and
+    # REVIEW checks (ambiguous context, sparse text, failed OCR, unverified community)
+    # without requiring every clean Vietnamese lifestyle/showbiz story to name a province.
 
     if has_unscanned_onscreen_text and stage in {"pre_render", "pre_publish"}:
         return ScopeDecision(
@@ -1028,10 +1393,12 @@ def evaluate_domestic_life_scope(
         stage=stage,
         primary_category="",
         reason=(
+            "Thể thao quốc tế dành riêng cho adsup_sport." if sport_exception else
             f"Đạt phạm vi tin đời sống trong nước ({', '.join(domestic_hits[:3])})."
             if domestic_hits
             else "Đạt bước kiểm tra phạm vi đời sống trong nước (không phát hiện yếu tố bị loại)."
         ),
+        evidence=tuple(foreign_evidence[:6]) if sport_exception else (),
         domestic_signals=tuple(domestic_hits[:8]),
         context_exemptions=tuple(all_exemptions),
         community_discovery_only=eff_community,
@@ -1108,12 +1475,15 @@ def extract_onscreen_text_from_video(
         cap = cv2.VideoCapture(video_path)
         if not cap.isOpened():
             return "", True
+        read_ok = 0
+        read_fail = 0
         for ts in sorted(times):
             cap.set(cv2.CAP_PROP_POS_MSEC, ts * 1000)
             ok, frame = cap.read()
             if not ok or frame is None:
-                incomplete = True
+                read_fail += 1
                 continue
+            read_ok += 1
             if frame.shape[1] > 1280:
                 frame = cv2.resize(frame, (1280, round(frame.shape[0] * 1280 / frame.shape[1])))
             if not binary:
@@ -1133,8 +1503,8 @@ def extract_onscreen_text_from_video(
             text = " ".join(proc.stdout.decode("utf-8", errors="replace").split())
             if any(len(w) >= 2 for w in _words(text)):
                 texts.append(text)
-            elif any(b.x1 - b.x0 >= 0.18 for b in detect_text_regions(frame)):
-                incomplete = True
+        if read_ok == 0 or read_fail > read_ok:
+            incomplete = True
     except Exception as error:
         print(f"[OCR] Chưa đọc hết video ({type(error).__name__})")
         incomplete = True
@@ -1159,6 +1529,7 @@ def generated_fields(ai: Mapping[str, Any]) -> dict[str, Any]:
 
 def evaluate_final_publish_scope(
     *,
+    channel_id: str = "",
     ai_result: Mapping[str, Any] | None = None,
     title: str = "",
     description: str = "",
@@ -1186,6 +1557,7 @@ def evaluate_final_publish_scope(
         eff_ocr += " " + final_text
 
     return evaluate_domestic_life_scope(
+        channel_id=channel_id,
         title=title,
         extra_fields=generated_fields(ai),
         description=" ".join(p for p in (description, caption, str(ai.get("main_idea") or "")) if p),
@@ -1282,9 +1654,12 @@ def audit_pending_queues_and_sources(project_root: str | Path) -> dict[str, Any]
         except Exception:
             pass
 
-    # 4. data/ai_learning_playbooks.json & data/channel_learning.json (Hermes out-of-scope lessons/hooks)
-    for pb_rel in ("data/ai_learning_playbooks.json", "data/channel_learning.json"):
-        pb_path = root / pb_rel
+    # 4. data/learning/ai_learning_playbooks.json & channel_learning.json (Hermes out-of-scope lessons/hooks)
+    from shared.infra.paths import resolve_data_file
+
+    for pb_name in ("ai_learning_playbooks.json", "channel_learning.json"):
+        pb_path = resolve_data_file("learning", pb_name, project_root=root)
+        pb_rel = str(pb_path.relative_to(root)) if pb_path.is_relative_to(root) else pb_name
         if not pb_path.is_file():
             continue
         try:
@@ -1365,8 +1740,8 @@ def audit_pending_queues_and_sources(project_root: str | Path) -> dict[str, Any]
             "total_flagged": sum(job_counts.values()),
         }
 
-    # 6. data/knowledge_vault.db (read-only audit of approved RAG entries & enabled sources)
-    kv_path = root / "data" / "knowledge_vault.db"
+    # 6. data/db/knowledge_vault.db (read-only audit of approved RAG entries & enabled sources)
+    kv_path = resolve_data_file("db", "knowledge_vault.db", project_root=root)
     if kv_path.is_file():
         import sqlite3
 

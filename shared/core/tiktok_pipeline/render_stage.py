@@ -31,8 +31,6 @@ from shared.core.tiktok_pipeline.config import (
 
 def _preserve_qa_failure(ctx, final_path: str, qa_result, vid_url: str) -> str:
     """Keep a bounded MP4 + JSON evidence bundle for failed QA runs."""
-    if isinstance(render_result, dict) and render_result.get("review_required"):
-        raise PipelineStageError("rendered", "SOURCE_FRAME_REVIEW", render_result["error"], retryable=False)
     if not final_path or not os.path.exists(final_path):
         return ""
     failure_dir = os.path.join(ctx.root_data, "qa_failures")
@@ -336,7 +334,10 @@ def voice_render_and_qa(
     except Exception as cv_err:
         ctx.logger.warning(f"   ⚠️ TikTok OpenCV kiểm chéo lỗi ({cv_err}) → giữ theo ChatGPT")
 
+    from shared.core.video.editorial_cut import get_editorial_plan
+    plan = get_editorial_plan(ai_result, source_name)
     render_result = create_video_from_source_video(
+        **({"editorial_plan": plan} if plan else {}),
         audio_url=local_content,
         source_video_url=paths["original"],
         title_audio_url=local_title,
@@ -377,7 +378,7 @@ def voice_render_and_qa(
             "Renderer không tạo ra file MP4." + (f" Chi tiết: {render_error}" if render_error else ""),
         )
     clean_source_name = str(source_name or "").strip()
-    if clean_source_name:
+    if clean_source_name and not (isinstance(render_result, dict) and render_result.get("source_credit_applied")):
         try:
             final_path = apply_source_credit(final_path, clean_source_name)
             ctx.logger.info(f"   🏷️ Đã gắn nguồn: {clean_source_name}")
@@ -408,7 +409,7 @@ def voice_render_and_qa(
     qa_raw = run_video_qa(
         final_path,
         subtitle_ass_path=render_subtitle_path or "",
-        watermark_detected=render_watermark_detected,
+        watermark_detected=render_watermark_detected or bool(ai_result.get("watermark_detected")),
         watermark_details=watermark_details,
         intentional_static_video=intentional_static_video,
         source_video_path=paths.get("original") or "",
@@ -421,7 +422,9 @@ def voice_render_and_qa(
         except OSError:
             pass
     if qa_decision != "PASS" or not qa_result.passed:
+        from shared.core.runtime.production_health import watermark_evidence
         evidence_path = _preserve_qa_failure(ctx, final_path, qa_result, vid_url)
+        evidence_path = watermark_evidence(final_path, qa_result, target_tid) or evidence_path
         status_label = "CHỜ DUYỆT QA" if qa_decision == "REVIEW" else "LỖI QA"
         error_text = f"{status_label}: " + ", ".join(qa_result.blocking_errors or [qa_result.decision_reason])
         _record_qa_failure_to_sheet(

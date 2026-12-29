@@ -17,12 +17,10 @@ from shared.core.performance_analyzer import (
 )
 
 
+from shared.infra.paths import CHANNEL_LEARNING_JSON
+
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-DEFAULT_CHANNEL_LEARNING_PATH = os.path.join(
-    PROJECT_ROOT,
-    "data",
-    "channel_learning.json",
-)
+DEFAULT_CHANNEL_LEARNING_PATH = str(CHANNEL_LEARNING_JSON)
 LEARNING_VERSION = 2
 _LOCK = threading.RLock()
 
@@ -585,7 +583,7 @@ def load_prompt_learning(
     return [
         lesson
         for lesson in _extract_active_prompt_lessons(learning)
-        if evaluate_domestic_life_scope(title=lesson, stage="hermes_learning").decision == "ALLOW"
+        if evaluate_domestic_life_scope(channel_id=channel_id, title=lesson, stage="hermes_learning").decision == "ALLOW"
     ][:MAX_ACTIVE_PROMPT_LESSONS]
 
 
@@ -617,7 +615,7 @@ def load_prompt_learning_bundle(
             s = str(x or "").strip()
             if not s:
                 continue
-            if evaluate_domestic_life_scope(title=s, stage="hermes_learning").decision != "ALLOW":
+            if evaluate_domestic_life_scope(channel_id=channel_id, title=s, stage="hermes_learning").decision != "ALLOW":
                 continue
             kept.append(s)
             if len(kept) >= limit:

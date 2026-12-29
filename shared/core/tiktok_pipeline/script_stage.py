@@ -77,6 +77,7 @@ def generate_and_validate_script(
     from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope, generated_fields
 
     post_script_scope = evaluate_domestic_life_scope(
+        channel_id=target_tid,
         extra_fields=generated_fields(ai_result),
         title=str(ai_result.get("title_tiktok") or caption or ""),
         description=str(caption or ""),

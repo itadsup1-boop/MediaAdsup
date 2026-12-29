@@ -723,9 +723,14 @@ class YouTubeShortsApiAndStudioSyncTests(unittest.TestCase):
             self.assertFalse(should_skip, title)
             self.assertEqual(chosen, expected_ch, f"{title} -> {chosen} ({reason})")
 
-        # P0 Domestic Life Scope: foreign leagues & criminal arrests MUST be skipped globally
+        # International sports must not fall back to a non-sport channel.
+        title = "Real Madrid phối hợp ghi bàn đẹp mắt vào lưới Barcelona tại Champions League"
+        chosen, _, skip = yt_pipe.resolve_auto_route_channel({"title": title}, all_chs, use_ai=False)
+        self.assertFalse(skip)
+        self.assertEqual(chosen, "adsup_sport")
+        _, _, skip = yt_pipe.resolve_auto_route_channel({"title": title}, ["Adsupnews"], use_ai=False)
+        self.assertTrue(skip)
         for oos_title in (
-            "Real Madrid phối hợp ghi bàn đẹp mắt vào lưới Barcelona tại Champions League",
             "Bắt tạm giam 2 hiệu trưởng trường tiểu học ở Huế vì sai phạm",
         ):
             _ch, _reason, oos_skip = yt_pipe.resolve_auto_route_channel(

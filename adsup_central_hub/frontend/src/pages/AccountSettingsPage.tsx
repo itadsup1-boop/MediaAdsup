@@ -94,8 +94,8 @@ export default function AccountSettingsPage() {
   return (
     <div style={{ padding: '0.5rem 0.25rem' }}>
       <ToolPageHeader
-        title="Tài Khoản & Cấu Hình Riêng"
-        description="Quản lý thông tin tài khoản, thư mục xuất video riêng (Google Drive / Sheet) và đổi mật khẩu"
+        title="Tài khoản và cấu hình"
+        description="Cập nhật hồ sơ, nơi lưu video và mật khẩu."
         status={
           <span className={`status-pill ${isAdmin ? 'status-pill--info' : 'status-pill--success'}`}>
             @{user?.username} • {isAdmin ? 'ADMIN' : 'KHÁCH HÀNG'}
@@ -106,7 +106,7 @@ export default function AccountSettingsPage() {
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%,340px), 1fr))',
           gap: '1.25rem',
           marginTop: '1.25rem',
         }}
@@ -115,7 +115,7 @@ export default function AccountSettingsPage() {
         <section className="card" style={{ padding: '1.5rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '1rem' }}>
             <UserCog size={20} color="#2563eb" />
-            <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Thông Tin & Lưu Trữ Cá Nhân</h3>
+            <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Hồ sơ và lưu trữ</h3>
           </div>
 
           {profileMsg && (
@@ -217,7 +217,7 @@ export default function AccountSettingsPage() {
         <section className="card" style={{ padding: '1.5rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '1rem' }}>
             <KeyRound size={20} color="#0284c7" />
-            <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Đổi Mật Khẩu</h3>
+            <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Đổi mật khẩu</h3>
           </div>
 
           {pwdMsg && (
@@ -317,18 +317,18 @@ export default function AccountSettingsPage() {
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Tv size={20} color="#0f766e" />
             <h3 style={{ margin: 0, fontSize: '1.05rem' }}>
-              {isAdmin ? 'Phạm Vi Quản Lý Của Admin' : `Các Kênh Thuộc Quyền Của Bạn (${ownedChannels.length})`}
+              {isAdmin ? 'Quyền quản lý kênh' : `Kênh của bạn (${ownedChannels.length})`}
             </h3>
           </div>
           <Link to="/channels" className="btn btn-primary" style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-            <PlusCircle size={16} /> Đăng Ký Kênh Mới
+            <PlusCircle size={16} /> Thêm kênh
           </Link>
         </div>
 
         {isAdmin ? (
           <p style={{ margin: 0, color: '#475569', fontSize: '0.9rem' }}>
-            Tài khoản <strong>Admin</strong> sở hữu mặc định toàn bộ các kênh hiện có trên hệ thống và có thể gán quyền kênh cho từng tài khoản khách hàng trong mục{' '}
-            <Link to="/admin/users" style={{ color: '#2563eb', fontWeight: 600 }}>Quản lý tài khoản</Link>.
+            Bạn quản lý tất cả các kênh. Để cấp quyền cho thành viên, mở mục{' '}
+            <Link to="/admin/users" style={{ color: 'var(--brand)', fontWeight: 600 }}>Phân quyền</Link>.
           </p>
         ) : ownedChannels.length > 0 ? (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem' }}>
@@ -351,7 +351,7 @@ export default function AccountSettingsPage() {
           </div>
         ) : (
           <p style={{ margin: 0, color: '#64748b', fontSize: '0.9rem' }}>
-            Bạn chưa có kênh nào. Bấm <strong>Đăng Ký Kênh Mới</strong> để khởi tạo kênh đầu tiên của riêng bạn — hệ thống sẽ tự động gắn quyền sở hữu kênh đó cho tài khoản <code>@{user?.username}</code>.
+            Bạn chưa có kênh nào. Bấm <strong>Thêm kênh</strong> để khởi tạo kênh đầu tiên của riêng bạn — hệ thống sẽ tự động gắn quyền sở hữu kênh đó cho tài khoản <code>@{user?.username}</code>.
           </p>
         )}
       </section>

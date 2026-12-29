@@ -1,5 +1,6 @@
 import { useNavigate } from 'react-router-dom';
-import { AlertCircle, BarChart3, Pause, Play, RefreshCw } from 'lucide-react';
+import { AlertCircle, Pause, Play, RefreshCw } from 'lucide-react';
+import ProductionHealth from '../features/stats/components/ProductionHealth';
 import { StatsBottomDetails } from '../features/stats/components/StatsBottomDetails';
 import { StatsChannelTable } from '../features/stats/components/StatsChannelTable';
 import { StatsHermesPromptComparison } from '../features/stats/components/StatsHermesPromptComparison';
@@ -14,39 +15,10 @@ export default function ToolStats() {
   const hermes = useHermesImpactController();
 
   return (
-    <div style={{ padding: '14px 20px', maxWidth: '1400px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      {/* Slim Header */}
-      <div
-        style={{
-          background: '#ffffff',
-          borderRadius: '11px',
-          border: '1px solid #e2e8f0',
-          padding: '10px 16px',
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '10px',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <div
-            style={{
-              width: 32,
-              height: 32,
-              borderRadius: '9px',
-              background: 'linear-gradient(135deg, #4f46e5, #0891b2)',
-              color: '#fff',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <BarChart3 size={17} />
-          </div>
-          <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#0f172a' }}>
-            Thống Kê Sản Lượng &amp; Hiệu Quả Hermes
-          </h2>
+    <div className="hub-stats">
+      <h2 className="hub-title">Thống kê sản lượng</h2>
+      <div className="hub-refresh">
+        <div>
           <span
             style={{
               display: 'inline-flex',
@@ -168,6 +140,7 @@ export default function ToolStats() {
         <>
           {/* Compact 1-row Production KPI strip */}
           <StatsKpiSections data={ctrl.data} />
+          {ctrl.data.health && <ProductionHealth health={ctrl.data.health} refresh={()=>void ctrl.fetchStats(true)} />}
 
           {/* Main Focus: Hermes Prompt Before/After & 14-day Growth Chart */}
           <StatsHermesPromptComparison

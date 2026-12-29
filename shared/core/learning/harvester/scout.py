@@ -400,11 +400,12 @@ def evaluate_competitor_market_fit(
     # political, state-agency, policy, law, fine, court/legal, or non-Vietnam content!
     from shared.core.editorial.domestic_scope import (
         evaluate_domestic_life_scope,
-        evaluate_source_category_scope,
+        evaluate_source_category_scope, _sport_story,
     )
 
     if src and clean_url:
         cat_fit = evaluate_source_category_scope(
+            channel_id=cid,
             url=clean_url,
             category=str(src.get("topic") or ""),
             label=str(src.get("label") or ""),
@@ -421,6 +422,7 @@ def evaluate_competitor_market_fit(
             }
     if title or text:
         item_scope = evaluate_domestic_life_scope(
+            channel_id=cid,
             title=str(title or ""),
             body=str(text or "")[:2000],
             url=clean_url,
@@ -488,7 +490,9 @@ def evaluate_competitor_market_fit(
     url_country = _infer_url_country(clean_url)
     detected_country = cand_country or src_country or url_country or "VN"
     for c_val in (src_country, cand_country, url_country):
-        if c_val and c_val not in allowed_c:
+        if c_val and c_val not in allowed_c and not (
+            allowed_countries == DEFAULT_ALLOWED_COUNTRIES and _sport_story(cid, f"{title} {text}")
+        ):
             return {
                 "passed": False,
                 "reason": "outside_vietnam_market",

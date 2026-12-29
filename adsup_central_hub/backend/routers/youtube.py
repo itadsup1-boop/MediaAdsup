@@ -735,3 +735,171 @@ def clear_youtube_cookies(request: Request):
 
     removed = delete_youtube_cookies()
     return {"status": "success", "removed": removed}
+
+
+@router.post("/api/youtube/repurpose/preview")
+async def preview_youtube_repurpose(request: Request):
+    """Preview previously processed YouTube Shorts that strictly fit another target channel's niche."""
+    from starlette.concurrency import run_in_threadpool
+    from apps.creator_youtube.repurpose import plan_youtube_repurpose_candidates
+
+    user = get_request_user(request)
+    is_admin = user is None or is_admin_user(user)
+    username = str((user or {}).get("username") or "admin")
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+
+    raw_targets = body.get("target_channels") if isinstance(body.get("target_channels"), list) else []
+    clean_targets = [str(c).strip().lstrip("@") for c in raw_targets if str(c).strip()]
+    _assert_target_channels_allowed(user, clean_targets)
+
+    raw_sids = body.get("source_ids") if isinstance(body.get("source_ids"), list) else []
+    clean_sids = [str(s).strip() for s in raw_sids if str(s).strip()] or None
+    min_age_days = max(0, min(365, int(body.get("min_age_days") or 0)))
+    strict_niche_only = bool(body.get("strict_niche_only", True))
+    force_refresh = bool(body.get("force_refresh", False))
+    limit = max(1, min(300, int(body.get("limit") or 100)))
+
+    plan = await run_in_threadpool(
+        plan_youtube_repurpose_candidates,
+        target_channels=clean_targets or None,
+        source_ids=clean_sids,
+        min_age_days=min_age_days,
+        strict_niche_only=strict_niche_only,
+        force_refresh=force_refresh,
+        limit=limit,
+        owner_username=username,
+        is_admin=is_admin,
+    )
+    return {"status": "success", **plan}
+
+
+@router.post("/api/youtube/repurpose/start")
+async def start_youtube_repurpose(request: Request):
+    """Spawn a dedicated worker to repurpose old YouTube Shorts onto niche-matched target channels."""
+    from apps.creator_youtube.repurpose import VALID_REPURPOSE_EDIT_MODES
+
+    user = get_request_user(request)
+    is_admin = user is None or is_admin_user(user)
+    username = str((user or {}).get("username") or "admin")
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+
+    raw_targets = body.get("target_channels") if isinstance(body.get("target_channels"), list) else []
+    clean_targets = [str(c).strip().lstrip("@") for c in raw_targets if str(c).strip()]
+    _assert_target_channels_allowed(user, clean_targets)
+
+    raw_vids = body.get("video_ids") if isinstance(body.get("video_ids"), list) else []
+    clean_vids = [str(v).strip() for v in raw_vids if str(v).strip()]
+    raw_sids = body.get("source_ids") if isinstance(body.get("source_ids"), list) else []
+    clean_sids = [str(s).strip() for s in raw_sids if str(s).strip()]
+    min_age_days = max(0, min(365, int(body.get("min_age_days") or 0)))
+    strict_niche_only = bool(body.get("strict_niche_only", True))
+    limit = max(1, min(200, int(body.get("limit") or (len(clean_vids) if clean_vids else 10))))
+    edit_mode = str(body.get("edit_mode") or "intro_frame_body_clean_ai_voice").strip()
+    if edit_mode not in VALID_REPURPOSE_EDIT_MODES:
+        edit_mode = "intro_frame_body_clean_ai_voice"
+
+    worker_sid = "__repurpose__"
+    worker_name = "Đảo video YTB cũ (đúng ngách)"
+    with _workers_lock:
+        existing = youtube_workers.get(worker_sid)
+        if _is_entry_alive(existing):
+            return {
+                "status": "error",
+                "message": "Luồng đảo video YTB cũ đang chạy rồi — hãy chờ xong hoặc bấm Dừng trước.",
+                "pid": existing.get("pid"),
+            }
+
+        script_path = os.path.join(PROJECT_ROOT, "apps", "creator_youtube", "youtube_pipeline.py")
+        cmd = [
+            sys.executable,
+            "-u",
+            script_path,
+            "--repurpose",
+            "--limit",
+            str(limit),
+            "--min-age-days",
+            str(min_age_days),
+            "--edit-mode",
+            edit_mode,
+        ]
+        if not is_admin:
+            cmd.extend(["--owner", username])
+        if clean_targets:
+            cmd.extend(["--channels", ",".join(clean_targets)])
+        if clean_sids:
+            cmd.extend(["--source-ids", ",".join(clean_sids)])
+        if not strict_niche_only:
+            cmd.append("--include-general")
+        if clean_vids:
+            cmd.append(f"--video-ids={','.join(clean_vids[:200])}")
+
+        header_line = (
+            f"[Hệ thống] Khởi động luồng đảo video YTB cũ sang kênh đúng ngách "
+            f"(mục tiêu {limit} bài | edit: {edit_mode} | cách cũ >= {min_age_days} ngày)..."
+        )
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+        popen_kwargs: dict[str, Any] = {
+            "cwd": PROJECT_ROOT,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "bufsize": 1,
+            "env": env,
+        }
+        if os.name != "nt":
+            popen_kwargs["start_new_session"] = True
+
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+        pgid: int | None = None
+        if os.name != "nt":
+            try:
+                pgid = os.getpgid(proc.pid)
+            except Exception:
+                pgid = None
+
+        entry: dict[str, Any] = {
+            "source_id": worker_sid,
+            "source_name": worker_name,
+            "owner": username,
+            "process": proc,
+            "pgid": pgid,
+            "pid": proc.pid,
+            "mode": "repurpose",
+            "limit": limit,
+            "target_channels": clean_targets or None,
+            "started_at": _now_iso(),
+            "finished_at": None,
+            "exit_code": None,
+            "logs": [header_line],
+        }
+        youtube_workers[worker_sid] = entry
+        register_process(f"youtube_process:{worker_sid}", proc)
+        _sync_legacy_youtube_process_unlocked()
+
+    _append_global_log(f"[{worker_name}] {header_line}")
+    threading.Thread(
+        target=_stream_youtube_worker_output,
+        args=(worker_sid, worker_name, proc),
+        daemon=True,
+    ).start()
+    return {
+        "status": "success",
+        "pid": proc.pid,
+        "source_id": worker_sid,
+        "limit": limit,
+    }

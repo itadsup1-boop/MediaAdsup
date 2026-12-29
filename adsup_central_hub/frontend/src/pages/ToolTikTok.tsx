@@ -17,8 +17,8 @@ export default function ToolTikTok() {
   return (
     <div className="tiktok-page">
       <ToolPageHeader
-        title="Tool TikTok"
-        description={isAdmin ? 'Matrix Bot' : 'Quản lý các kênh TikTok của bạn'}
+        title="TikTok"
+        description="Theo dõi hoạt động và phân phối video theo kênh."
         status={
           isAdmin ? (
             <span className={`tiktok-page__status ${controller.isRunning ? 'is-running' : ''}`}>
@@ -29,6 +29,9 @@ export default function ToolTikTok() {
         }
       />
 
+      {controller.accountsError && <div role="alert" className="hub-error">
+        {controller.accountsError} <button onClick={controller.fetchAccounts}>Thử lại</button>
+      </div>}
       <TikTokTabs
         activeTab={controller.activeTab}
         showApiTab={isAdmin}

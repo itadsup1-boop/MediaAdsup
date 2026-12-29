@@ -56,8 +56,20 @@ class TestAffiliateService(unittest.TestCase):
                 self.assertEqual(still_grok["video_engine"], "grok")
 
     def test_flow_custom_project_url_detection(self) -> None:
-        svc._ensure_affiliate_on_syspath()
-        from modules.automation.flow_video_bot import _is_custom_project_url
+        import importlib.util
+
+        flow_bot_file = os.path.join(
+            svc.AFFILIATE_BASE_DIR, "modules", "automation", "flow_video_bot.py"
+        )
+        if not os.path.isfile(flow_bot_file):
+            self.skipTest(
+                f"External sibling repository not present in CI checkout: {flow_bot_file}"
+            )
+        spec = importlib.util.spec_from_file_location("_affiliate_flow_video_bot_test", flow_bot_file)
+        assert spec is not None and spec.loader is not None
+        flow_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(flow_mod)
+        _is_custom_project_url = flow_mod._is_custom_project_url
 
         self.assertFalse(_is_custom_project_url("https://labs.google/fx/tools/flow"))
         self.assertFalse(_is_custom_project_url("https://labs.google/fx/tools/flow/"))

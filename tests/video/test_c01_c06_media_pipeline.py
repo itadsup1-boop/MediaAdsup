@@ -349,6 +349,57 @@ class TestEditorialCut(unittest.TestCase):
             self.assertEqual(panel.getpixel((30, 827)), (255, 0, 0))
             self.assertEqual(panel.getpixel((1047, 827)), (0, 0, 255))
 
+    def test_competitor_segments_and_repeated_ranges_are_blocked(self):
+        from shared.core.video.editorial_cut import _check_ranges
+        from shared.core.video.frame_detector import FrameDetectionResult
+
+        result = FrameDetectionResult(has_frame=True, intervals=[(0, 5), (15, 19)])
+        for interval in ((0, 4), (4, 7), (14, 16), (17, 21)):
+            with self.assertRaisesRegex(ValueError, "SOURCE_FRAME_REVIEW"):
+                _check_ranges([{"source_range": interval}], result)
+        with self.assertRaisesRegex(ValueError, "REPEATED_SOURCE_RANGE"):
+            _check_ranges([{"source_range": [6, 10]}, {"source_range": [8, 13]}], result)
+        _check_ranges([{"source_range": [6, 10]}, {"source_range": [10, 13]}], result)
+
+    def test_opening_uses_headline_instead_of_scene_label(self):
+        from shared.core.video.editorial_cut import get_editorial_plan, opening_headline
+
+        title = "Ba người tranh ba bình nước, ai gom đủ trước sẽ thắng"
+        beat = {"chapter": "Luật chơi", "on_screen_text": "Ai thắng?",
+                "voice_over": "Ba người chơi phải gom đủ ba bình nước để thắng."}
+        plan = get_editorial_plan({"editorial_plan": {"mode": "narrated_cut"},
+                                   "title_tiktok": title, "beats": [beat]}, "Nguồn", photos=True)
+        self.assertEqual(plan["headline"], title)
+        self.assertEqual(opening_headline(beat, "Ai thắng?"), beat["voice_over"])
+        self.assertEqual(beat["chapter"], "Luật chơi")
+
+    def test_title_below_channel_badge_without_lyrics(self):
+        from PIL import ImageChops
+        from shared.core.video.editorial_cut import _channel_frame, _panel
+
+        base = _channel_frame("Adsupnews", True).convert("RGB")
+        layer = _panel({"chapter": "Ai gom đủ ba bình?", "voice_over": "Lời đọc"},
+                       0, 5, "", "Đời sống").convert("RGB")
+        bounds = ImageChops.difference(base, layer).getbbox()
+        self.assertIsNotNone(bounds)
+        import json
+        from shared.core.video.editorial_cut import FONT_DIR
+        cfg = json.loads((FONT_DIR.parent / "channels/Adsupnews/config.json").read_text())
+        self.assertAlmostEqual(bounds[1], 1920 * cfg["text_y1"], delta=2)
+        self.assertAlmostEqual((bounds[0] + bounds[2]) / 2, 540 + cfg["text_x"], delta=2)
+        body = _panel({"chapter": "Cảnh tiếp theo"}, 1, 5, "", "Đời sống",
+                      text_settings={"text_y_content": 0.72, "text_x": 40, "text_align": "center"})
+        bounds = ImageChops.difference(_channel_frame("Adsupnews", False).convert("RGB"),
+                                      body.convert("RGB")).getbbox()
+        self.assertAlmostEqual(bounds[1], 1920 * 0.72, delta=2)
+        self.assertAlmostEqual((bounds[0] + bounds[2]) / 2, 580, delta=2)
+
+    def test_channel_frame_is_required_for_video(self):
+        from shared.core.video.editorial_cut import _channel_frame
+
+        with self.assertRaises(ValueError):
+            _channel_frame("../unknown", True)
+
     def test_overlap_blocks_video_qa(self):
         from pathlib import Path
         from shared.core.video.video_qa import evaluate_video_qa

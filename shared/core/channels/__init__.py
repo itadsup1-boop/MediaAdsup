@@ -5,6 +5,16 @@ Architecture rule:
 - Eliminates inverted ``shared -> apps.creator_vnego.channel_router`` dependencies.
 """
 
+from shared.core.channels.hashtags import (
+    CHANNEL_HASHTAGS_PATH,
+    apply_channel_hashtags,
+    get_channel_hashtag_config,
+    load_all_channel_hashtags,
+    normalize_hashtag,
+    parse_hashtags,
+    save_bulk_channel_hashtags,
+    save_channel_hashtag_config,
+)
 from shared.core.channels.registry import (
     ALL_TARGET_CHANNELS,
     ROUTING_RULES_PATH,
@@ -25,16 +35,24 @@ from shared.core.channels.router import (
 
 __all__ = [
     "ALL_TARGET_CHANNELS",
+    "CHANNEL_HASHTAGS_PATH",
     "CHANNEL_RULES",
     "LEGAL_NEWS_GUARD_KEYWORDS",
     "PURE_NICHE_TIKTOK_HINTS",
     "ROUTING_RULES_PATH",
     "SHOWBIZ_PERSON_REQUIRED_KEYWORDS",
     "SKIP_KEYWORDS",
+    "apply_channel_hashtags",
     "get_all_target_channels",
+    "get_channel_hashtag_config",
     "get_effective_channel_rules",
+    "load_all_channel_hashtags",
     "load_custom_routing_rules",
+    "normalize_hashtag",
+    "parse_hashtags",
     "resolve_tiktok_source_hint",
     "route_tiktok_video",
     "route_vnego_video",
+    "save_bulk_channel_hashtags",
+    "save_channel_hashtag_config",
 ]

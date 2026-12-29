@@ -1,0 +1,64 @@
+{
+  "Adsupnews": {
+    "enabled": true,
+    "hashtags": [
+      "#adsupmedia",
+      "#gbngr",
+      "#agency",
+      "#xuhuongtiktok",
+      "#easyup"
+    ],
+    "strip_existing": false,
+    "updated_at": "2026-12-26T17:41:44.505188+07:00"
+  },
+  "adsup_sport": {
+    "enabled": true,
+    "hashtags": [
+      "#adsupmedia",
+      "#gbngr",
+      "#easyup"
+    ],
+    "strip_existing": false,
+    "updated_at": "2026-12-26T17:41:44.505188+07:00"
+  },
+  "gbn.car.24h": {
+    "enabled": true,
+    "hashtags": [
+      "#adsupmedia",
+      "#gbngr",
+      "#easyup"
+    ],
+    "strip_existing": false,
+    "updated_at": "2026-12-26T17:41:44.505188+07:00"
+  },
+  "showbiz124h": {
+    "enabled": true,
+    "hashtags": [
+      "#adsupmedia",
+      "#gbngr",
+      "#easyup"
+    ],
+    "strip_existing": false,
+    "updated_at": "2026-12-26T17:41:44.505188+07:00"
+  },
+  "taichinh24444h": {
+    "enabled": true,
+    "hashtags": [
+      "#adsupmedia",
+      "#gbngr",
+      "#easyup"
+    ],
+    "strip_existing": false,
+    "updated_at": "2026-12-26T17:41:44.505188+07:00"
+  },
+  "tintucthammy24h": {
+    "enabled": true,
+    "hashtags": [
+      "#adsupmedia",
+      "#gbngr",
+      "#easyup"
+    ],
+    "strip_existing": false,
+    "updated_at": "2026-12-26T17:41:44.505188+07:00"
+  }
+}

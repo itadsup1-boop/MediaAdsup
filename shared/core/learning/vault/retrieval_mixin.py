@@ -268,6 +268,7 @@ class KnowledgeVaultRetrievalMixin:
                 break
             if (
                 evaluate_domestic_life_scope(
+                    channel_id=channel_id,
                     title=str(item.get("title") or ""),
                     body=f"{item.get('content') or ''} {item.get('example_text') or ''}",
                     url=str(item.get("source_url") or ""),
@@ -677,7 +678,9 @@ class KnowledgeVaultRetrievalMixin:
         playbooks_path: str | Path | None = None,
     ) -> dict[str, Any]:
         """Recover all real Gemini-learned lessons across all historical playbook versions."""
-        path = Path(playbooks_path) if playbooks_path else (PROJECT_ROOT / "data" / "ai_learning_playbooks.json")
+        from shared.infra.paths import AI_LEARNING_PLAYBOOKS_JSON
+
+        path = Path(playbooks_path) if playbooks_path else AI_LEARNING_PLAYBOOKS_JSON
         if not path.is_file():
             return {"channels": 0, "created": 0, "reinforced": 0}
         try:

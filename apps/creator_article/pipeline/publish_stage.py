@@ -44,6 +44,7 @@ def upload_and_publish_article(
     from shared.core.editorial.domestic_scope import evaluate_final_publish_scope
 
     final_scope = evaluate_final_publish_scope(
+        channel_id=id_tiktok,
         ai_result=ai_result,
         title=art_title,
         description=art_content,
@@ -203,16 +204,21 @@ def upload_and_publish_article(
 
     if prod_job_id:
         try:
-            from shared.database.maintenance import cleanup_production_job_media
+            from shared.database.maintenance import release_production_job
 
-            cleaned = cleanup_production_job_media(prod_job_id)
-            if cleaned.get("freed_mb", 0) > 0:
+            cleaned = release_production_job(prod_job_id)
+            if cleaned.get("deleted_job"):
+                print(
+                    f"   [KÊNH {id_tiktok}] 🧹 Đã giải phóng hoàn toàn production job {prod_job_id} "
+                    f"({cleaned['freed_mb']:.2f} MB) sau khi hoàn thành."
+                )
+            elif cleaned.get("freed_mb", 0) > 0:
                 print(
                     f"   [KÊNH {id_tiktok}] 🧹 Đã dọn {cleaned['freed_mb']:.1f} MB media "
-                    f"của {prod_job_id} sau khi upload Drive xong (giữ lại JSON lịch sử)."
+                    f"của {prod_job_id} sau khi upload Drive xong."
                 )
         except Exception as clean_error:
-            print(f"   [KÊNH {id_tiktok}] ⚠️ Không dọn được media {prod_job_id}: {clean_error}")
+            print(f"   [KÊNH {id_tiktok}] ⚠️ Không giải phóng được production job {prod_job_id}: {clean_error}")
 
     trace_pipeline_step(
         id_tiktok, article_url, "done", "completed", normalize_url_fn=normalize_article_url

@@ -96,6 +96,7 @@ VALID_RIGHTS_STATUSES: tuple[str, ...] = (
     "public_domain",
     "remix_allowed",
     "editorial_photo",
+    "editorial_video",
     "intentional_graphic",
     "pending_selection",
     "unknown",
@@ -111,6 +112,7 @@ APPROVED_MEDIA_RIGHTS: frozenset[str] = frozenset({
     "public_domain",
     "remix_allowed",
     "editorial_photo",
+    "editorial_video",
 })
 
 BLOCKED_MEDIA_RIGHTS: frozenset[str] = frozenset({

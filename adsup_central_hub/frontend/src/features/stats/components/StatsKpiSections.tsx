@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Layers, Newspaper, Users, Video } from 'lucide-react';
+import { PlaySquare, Clapperboard, Layers, Newspaper, Users, Video } from 'lucide-react';
 import { fmtNum, fmtPct, type ProductionStatsResponse } from '../types';
 
 function CompactKpiTile({
@@ -95,10 +95,10 @@ export function StatsKpiSections({ data }: { data: ProductionStatsResponse }) {
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(215px, 1fr))', gap: '10px' }}>
       <CompactKpiTile
-        label={`Tổng (${data.today_date})`}
+        label={data.today_date ? `Tổng (${data.today_date})` : 'Tổng sản lượng'}
         today={data.today.total}
         total={data.all_time.total}
-        sub="lũy kế 6 kênh"
+        sub={`lũy kế ${data.channels.length} kênh`}
         accent="#0f172a"
         bg="#f8fafc"
         icon={<Layers size={15} />}
@@ -123,7 +123,17 @@ export function StatsKpiSections({ data }: { data: ProductionStatsResponse }) {
         icon={<Users size={15} />}
       />
       <CompactKpiTile
-        label="Bài Báo"
+        label="YouTube Shorts" today={data.today.youtube ?? 0} total={data.all_time.youtube ?? 0}
+        sub={fmtPct(data.all_time.youtube ?? 0, data.all_time.total)}
+        accent="#be123c" bg="#fff1f2" icon={<PlaySquare size={15} />}
+      />
+      <CompactKpiTile
+        label="Video nhà báo" today={data.today.vnego ?? 0} total={data.all_time.vnego ?? 0}
+        sub={fmtPct(data.all_time.vnego ?? 0, data.all_time.total)}
+        accent="#0369a1" bg="#f0f9ff" icon={<Clapperboard size={15} />}
+      />
+      <CompactKpiTile
+        label="Bài báo"
         today={data.today.article}
         total={data.all_time.article}
         sub={fmtPct(data.all_time.article, data.all_time.total)}

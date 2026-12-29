@@ -184,6 +184,16 @@ def save_to_sheet(script_url, link, title, script, combined_hints, original_vide
 
     if not script_url: return None
 
+    from shared.core.channels.hashtags import apply_channel_hashtags
+
+    # Chỉ gắn hashtag vào `title_tiktok` (tiêu đề đăng TikTok trên Sheet),
+    # tuyệt đối KHÔNG đụng vào `title` (hook cho voice/chữ trên video) hay `script`.
+    final_title_tiktok = apply_channel_hashtags(
+        str(title_tiktok or ""),
+        str(tiktok_id or ""),
+        fallback_title=str(title or ""),
+    )
+
     payload = {
         "action": "save",
         "link": link,
@@ -191,7 +201,7 @@ def save_to_sheet(script_url, link, title, script, combined_hints, original_vide
         "script": script,
         "combined_hints": combined_hints,
         "original_video": original_video,
-        "title_tiktok": title_tiktok,
+        "title_tiktok": final_title_tiktok,
         "tiktok_id": tiktok_id, # Cột N
         "file_path": file_path,
         "pipeline_status": "scripted",
@@ -488,7 +498,7 @@ def safe_post_json(
 
 DEFAULT_FACEBOOK_SHEET_URL = (
     "https://script.google.com/macros/s/"
-    "AKfycbyW2cMY-3kh2qUMWwc2Tta8BrqrZY1mZLhDyQ1i8G94J9QX7LCr7LY2Brri54PVWmcC/exec"
+    "AKfycbwS_jx74DesFRoGx1ZnCp-cwpUuCqc-d1FFLDwyIIirbGpFI_iGmZORCTcKtxnjtCQ/exec"
 )
 
 

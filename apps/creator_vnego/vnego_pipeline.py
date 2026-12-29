@@ -23,6 +23,7 @@ from apps.creator_vnego.channel_router import route_vnego_video
 from apps.creator_vnego.config import (
     TEMP_DIR,
     VN_TZ,
+    build_vnego_seen_checker,
     is_vnego_seen,
     load_vnego_config,
     record_vnego_history,
@@ -39,9 +40,9 @@ from shared.modules.whisper_transcriber import extract_transcript_from_media
 
 def _resolve_channel_source_dict(channel_id: str, item: dict[str, Any], edit_mode: str) -> dict[str, Any]:
     """Build a channel-configured source dict compatible with `FacebookPipeline._process_one_video`."""
+    from shared.core.video.edit_mode_config import resolve_channel_frame_paths
+
     ch_dir = os.path.join(PROJECT_ROOT, "assets", "channels", channel_id)
-    intro_frame = os.path.join(ch_dir, "frame_intro.png")
-    content_frame = os.path.join(ch_dir, "frame_content.png")
     font_path = os.path.join(PROJECT_ROOT, "assets", "font", "RobotoCondensed-Bold.ttf")
 
     ch_cfg: dict[str, Any] = {}
@@ -52,6 +53,10 @@ def _resolve_channel_source_dict(channel_id: str, item: dict[str, Any], edit_mod
                 ch_cfg = json.load(fh)
         except Exception:
             ch_cfg = {}
+
+    intro_frame, content_frame = resolve_channel_frame_paths(
+        channel_id, raw_config=ch_cfg, project_root=PROJECT_ROOT
+    )
 
     font_name = str(ch_cfg.get("text_font") or "").strip()
     if font_name:
@@ -89,8 +94,8 @@ def _resolve_channel_source_dict(channel_id: str, item: dict[str, Any], edit_mod
         "target_channels": [channel_id],
         "sheet_type": "tong",
         "edit_mode": fb_edit_mode,
-        "title_frame_path": intro_frame if os.path.exists(intro_frame) else "",
-        "content_frame_path": content_frame if os.path.exists(content_frame) else "",
+        "title_frame_path": intro_frame,
+        "content_frame_path": content_frame,
         "font_path": font_path,
         "extra_content": "",
         "hide_chrome": False,
@@ -98,14 +103,21 @@ def _resolve_channel_source_dict(channel_id: str, item: dict[str, Any], edit_mod
     }
 
 
-def _crawl_enabled_news_sources(cfg: dict[str, Any], *, max_items_each: int = 35) -> list[dict[str, Any]]:
+def _crawl_enabled_news_sources(
+    cfg: dict[str, Any],
+    *,
+    max_items_each: int = 35,
+    skip_seen: bool = False,
+) -> list[dict[str, Any]]:
     """Crawl all enabled newspaper video portals (VnExpress VNE-GO + Dân Trí DT360 + Tuổi Trẻ Video)."""
     enabled_sources = cfg.get("enabled_sources") or ["vnego", "dantri_dt360", "tuoitre_video"]
     max_age_days = int(cfg.get("max_age_days", 0) or 0)
     only_today = bool(cfg.get("only_today", True)) and max_age_days == 0
     min_dur = int(cfg.get("min_duration_sec", 12))
     max_dur = int(cfg.get("max_duration_sec", 240))
+    seen_fn = build_vnego_seen_checker() if skip_seen else None
     all_items: list[dict[str, Any]] = []
+    counts = {"dantri_dt360": 0, "tuoitre_video": 0, "vnego": 0}
 
     if "dantri_dt360" in enabled_sources:
         try:
@@ -115,8 +127,10 @@ def _crawl_enabled_news_sources(cfg: dict[str, Any], *, max_items_each: int = 35
                 min_duration_sec=min_dur,
                 max_duration_sec=max_dur,
                 max_items=max_items_each,
-                max_pages=max(4, min(12, max_age_days * 2 + 2)),
+                max_pages=max(6, min(16, max_age_days * 3 + 2)),
+                is_seen_fn=seen_fn,
             )
+            counts["dantri_dt360"] = len(dt_items)
             all_items.extend(dt_items)
         except Exception as err:
             print(f"   ⚠️ Lỗi quét Dân Trí DT360: {err}")
@@ -129,7 +143,9 @@ def _crawl_enabled_news_sources(cfg: dict[str, Any], *, max_items_each: int = 35
                 min_duration_sec=min_dur,
                 max_duration_sec=max_dur,
                 max_items=max_items_each,
+                is_seen_fn=seen_fn,
             )
+            counts["tuoitre_video"] = len(tt_items)
             all_items.extend(tt_items)
         except Exception as err:
             print(f"   ⚠️ Lỗi quét Tuổi Trẻ Video: {err}")
@@ -144,11 +160,17 @@ def _crawl_enabled_news_sources(cfg: dict[str, Any], *, max_items_each: int = 35
                 min_duration_sec=min_dur,
                 max_duration_sec=max_dur,
                 max_items=max_items_each,
+                is_seen_fn=seen_fn,
             )
+            counts["vnego"] = len(vne_items)
             all_items.extend(vne_items)
         except Exception as err:
             print(f"   ⚠️ Lỗi quét VnExpress VNE-GO: {err}")
 
+    print(
+        f"   📊 Kết quả quét theo nguồn{' (chỉ bài mới)' if skip_seen else ''}: "
+        f"VNE-GO={counts['vnego']} | Dân Trí DT360={counts['dantri_dt360']} | Tuổi Trẻ={counts['tuoitre_video']}"
+    )
     all_items.sort(key=lambda x: (x.get("age_hours") is None, x.get("age_hours") or 999.0))
     return all_items
 
@@ -156,12 +178,17 @@ def _crawl_enabled_news_sources(cfg: dict[str, Any], *, max_items_each: int = 35
 def preview_vnego_candidates(config: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Crawl enabled newspaper video portals and run pre-check + channel routing WITHOUT rendering."""
     cfg = config or load_vnego_config()
-    items = _crawl_enabled_news_sources(cfg, max_items_each=max(30, int(cfg.get("max_videos_per_run", 5)) * 3))
+    items = _crawl_enabled_news_sources(
+        cfg,
+        max_items_each=max(30, int(cfg.get("max_videos_per_run", 5)) * 3),
+        skip_seen=False,
+    )
     results: list[dict[str, Any]] = []
     for item in items:
         seen = is_vnego_seen(item.get("vid", ""), item.get("aid", ""), item.get("url", ""))
         desc = str(item.get("description") or "").strip()
         scope_dec = evaluate_domestic_life_scope(
+            channel_id="adsup_sport" if "adsup_sport" in (cfg.get("enabled_channels") or ["adsup_sport"]) else "",
             title=item.get("title", ""),
             description=desc,
             category=item.get("category", ""),
@@ -174,12 +201,18 @@ def preview_vnego_candidates(config: dict[str, Any] | None = None) -> list[dict[
             body=desc or item.get("title", ""),
             url=item.get("url", ""),
         )
+        should_use_ai = (
+            bool(cfg.get("use_ai_router", True))
+            and not seen
+            and scope_dec.passed
+            and not story_dup.is_duplicate
+        )
         route = route_vnego_video(
             title=item.get("title", ""),
             category=item.get("category", ""),
             description=desc,
             enabled_channels=cfg.get("enabled_channels"),
-            use_ai=bool(cfg.get("use_ai_router", True)),
+            use_ai=should_use_ai,
         )
         status = "ready"
         skip_reason = ""
@@ -224,8 +257,12 @@ def run_vnego_once(config: dict[str, Any] | None = None) -> dict[str, Any]:
     print(f"   🎬 Kiểu edit: {cfg.get('edit_mode')} | 🕒 Phạm vi: {window_label} | Độ dài: {cfg.get('min_duration_sec')}s–{cfg.get('max_duration_sec')}s")
     print("=" * 68)
 
-    items = _crawl_enabled_news_sources(cfg, max_items_each=max(35, int(cfg.get("max_videos_per_run", 5)) * 4))
-    print(f"📦 [VIDEO NHÀ BÁO] Tìm thấy {len(items)} video hợp lệ ({window_label}).")
+    items = _crawl_enabled_news_sources(
+        cfg,
+        max_items_each=max(40, int(cfg.get("max_videos_per_run", 5)) * 4),
+        skip_seen=True,
+    )
+    print(f"📦 [VIDEO NHÀ BÁO] Tìm thấy {len(items)} video mới hợp lệ ({window_label}).")
 
     if not items:
         return {"found": 0, "processed": 0, "success": 0, "skipped": 0, "failed": 0}
@@ -275,6 +312,7 @@ def run_vnego_once(config: dict[str, Any] | None = None) -> dict[str, Any]:
 
         # Lớp 2.5 (P0 Phạm vi bắt buộc): Lọc tiêu đề & mô tả trước khi tải — chỉ tin đời sống trong nước
         pre_scope = evaluate_domestic_life_scope(
+            channel_id="adsup_sport" if "adsup_sport" in (cfg.get("enabled_channels") or ["adsup_sport"]) else "",
             title=title,
             description=desc,
             category=category,
@@ -300,7 +338,7 @@ def run_vnego_once(config: dict[str, Any] | None = None) -> dict[str, Any]:
         # Lớp 3: Tải MP4 HD từ HLS .m3u8
         dl = download_vnego_video(item, dl_dir)
         if not dl:
-            print("   ❌ Tải video VNE-GO thất bại → bỏ qua.")
+            print(f"   ❌ Tải video [{src_label}] thất bại ({url}) → bỏ qua (sẽ thử lại lượt sau).")
             stats["failed"] += 1
             continue
 
@@ -324,6 +362,7 @@ def run_vnego_once(config: dict[str, Any] | None = None) -> dict[str, Any]:
 
             # Bước 5.5 (P0 Phạm vi bắt buộc): Kiểm tra lại toàn văn + lời thoại + OCR trước khi dựng
             post_scope = evaluate_domestic_life_scope(
+                channel_id="adsup_sport" if "adsup_sport" in (cfg.get("enabled_channels") or ["adsup_sport"]) else "",
                 title=title,
                 description=desc,
                 transcript=transcript,
@@ -438,6 +477,8 @@ def run_vnego_once(config: dict[str, Any] | None = None) -> dict[str, Any]:
         f"\n🏁 [VNE-GO] KẾT THÚC LƯỢT: tìm={stats['found']} | thành công={stats['success']} "
         f"| bỏ qua={stats['skipped']} | lỗi={stats['failed']}"
     )
+    from shared.core.runtime.production_health import note_run
+    note_run("vnego", "Video nhà báo", stats["success"])
     return stats
 
 

@@ -380,11 +380,198 @@ def sanitize_edit_mode_config_payload(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def is_channel_frame_disabled(
+    channel_id: str,
+    slot: str,
+    *,
+    raw_config: dict[str, Any] | None = None,
+    project_root: str = PROJECT_ROOT,
+) -> bool:
+    """Return True if ``frame_intro`` or ``frame_content`` is explicitly disabled in channel config."""
+    cfg = (
+        raw_config
+        if isinstance(raw_config, dict)
+        else load_channel_config_raw(channel_id, project_root=project_root)
+    )
+    if not cfg:
+        return False
+    slot_key = "content" if str(slot or "").strip().lower() == "content" else "intro"
+    if cfg.get(f"frame_{slot_key}_disabled") is True:
+        return True
+    if cfg.get(f"has_frame_{slot_key}") is False:
+        return True
+    return False
+
+
+def resolve_channel_frame_paths(
+    channel_id: str,
+    *,
+    raw_config: dict[str, Any] | None = None,
+    project_root: str = PROJECT_ROOT,
+) -> tuple[str, str]:
+    """Resolve ``(intro_frame_path, content_frame_path)`` for a channel respecting disabled flags.
+
+    Prevents stale ``frame_content.png`` / ``frame_intro.png`` files left on disk from leaking
+    into renders when ``frame_content_disabled`` / ``has_frame_content: false`` is configured.
+    """
+    clean_id = str(channel_id or "").strip().lstrip("@")
+    if not clean_id:
+        return "", ""
+    cfg = (
+        raw_config
+        if isinstance(raw_config, dict)
+        else load_channel_config_raw(clean_id, project_root=project_root)
+    )
+    ch_dir = os.path.join(project_root, "assets", "channels", clean_id)
+    intro_cand = os.path.join(ch_dir, "frame_intro.png")
+    content_cand = os.path.join(ch_dir, "frame_content.png")
+
+    intro_path = (
+        intro_cand
+        if (
+            not is_channel_frame_disabled(clean_id, "intro", raw_config=cfg, project_root=project_root)
+            and os.path.isfile(intro_cand)
+        )
+        else ""
+    )
+    content_path = (
+        content_cand
+        if (
+            not is_channel_frame_disabled(clean_id, "content", raw_config=cfg, project_root=project_root)
+            and os.path.isfile(content_cand)
+        )
+        else ""
+    )
+    return intro_path, content_path
+
+
+def _resolve_frame_candidate(
+    raw_value: Any,
+    *,
+    is_telegram_bot: bool = False,
+    asset_resolver: Any = None,
+) -> str:
+    raw = str(raw_value or "").strip()
+    if not raw or raw == "-- Trống --":
+        return ""
+    if is_telegram_bot and callable(asset_resolver):
+        resolved = asset_resolver("frame", raw)
+        return str(resolved) if resolved and os.path.isfile(str(resolved)) else ""
+    if os.path.isfile(raw):
+        return raw
+    if callable(asset_resolver):
+        resolved = asset_resolver("frame", raw)
+        return str(resolved) if resolved and os.path.isfile(str(resolved)) else ""
+    return ""
+
+
+def resolve_channel_intro_frame(
+    channel_id: str,
+    *,
+    source_title_frame: Any = "",
+    fallback_frame: Any = "",
+    is_telegram_bot: bool = False,
+    raw_config: dict[str, Any] | None = None,
+    project_root: str = PROJECT_ROOT,
+    asset_resolver: Any = None,
+) -> str:
+    """Resolve the active intro/title brand frame for ``channel_id`` before any global fallback."""
+    clean_id = str(channel_id or "").strip().lstrip("@")
+    cfg = (
+        raw_config
+        if isinstance(raw_config, dict)
+        else load_channel_config_raw(clean_id, project_root=project_root)
+    )
+    intro_disabled = is_channel_frame_disabled(
+        clean_id, "intro", raw_config=cfg, project_root=project_root
+    )
+
+    if is_telegram_bot:
+        tele_cand = _resolve_frame_candidate(
+            source_title_frame, is_telegram_bot=True, asset_resolver=asset_resolver
+        )
+        if tele_cand:
+            return tele_cand
+    elif not intro_disabled:
+        src_cand = _resolve_frame_candidate(source_title_frame, asset_resolver=asset_resolver)
+        if src_cand:
+            return src_cand
+
+    ch_intro, _ = resolve_channel_frame_paths(clean_id, raw_config=cfg, project_root=project_root)
+    if ch_intro:
+        return ch_intro
+
+    if not intro_disabled:
+        fb_cand = _resolve_frame_candidate(fallback_frame)
+        if fb_cand:
+            return fb_cand
+    return ""
+
+
+def resolve_channel_body_brand_frame(
+    channel_id: str,
+    *,
+    source_content_frame: Any = "",
+    source_title_frame: Any = "",
+    fallback_frame: Any = "",
+    is_telegram_bot: bool = False,
+    allow_intro_fallback: bool = True,
+    raw_config: dict[str, Any] | None = None,
+    project_root: str = PROJECT_ROOT,
+    asset_resolver: Any = None,
+) -> str:
+    """Resolve the body brand frame for ``channel_id`` while strictly honoring ``frame_content_disabled``.
+
+    When ``frame_content`` is disabled in the channel's ``config.json`` (or missing), falls back
+    to the channel's own active intro frame (when ``allow_intro_fallback=True``) rather than
+    loading a stale ``frame_content.png`` or another channel's default ``assets/frame.png``.
+    """
+    clean_id = str(channel_id or "").strip().lstrip("@")
+    cfg = (
+        raw_config
+        if isinstance(raw_config, dict)
+        else load_channel_config_raw(clean_id, project_root=project_root)
+    )
+    content_disabled = is_channel_frame_disabled(
+        clean_id, "content", raw_config=cfg, project_root=project_root
+    )
+
+    if is_telegram_bot:
+        tele_content = _resolve_frame_candidate(
+            source_content_frame, is_telegram_bot=True, asset_resolver=asset_resolver
+        )
+        if tele_content:
+            return tele_content
+    elif not content_disabled:
+        src_content = _resolve_frame_candidate(source_content_frame, asset_resolver=asset_resolver)
+        if src_content:
+            return src_content
+        _, ch_content = resolve_channel_frame_paths(clean_id, raw_config=cfg, project_root=project_root)
+        if ch_content:
+            return ch_content
+
+    if allow_intro_fallback:
+        return resolve_channel_intro_frame(
+            clean_id,
+            source_title_frame=source_title_frame,
+            fallback_frame=fallback_frame,
+            is_telegram_bot=is_telegram_bot,
+            raw_config=cfg,
+            project_root=project_root,
+            asset_resolver=asset_resolver,
+        )
+    return ""
+
+
 __all__ = [
     "BUILTIN_EDIT_MODE_DEFAULTS",
     "LAYER_OVERRIDE_KEYS",
     "TEXT_AND_SUB_KEYS",
+    "is_channel_frame_disabled",
     "load_channel_config_raw",
+    "resolve_channel_body_brand_frame",
+    "resolve_channel_frame_paths",
+    "resolve_channel_intro_frame",
     "resolve_effective_edit_mode",
     "sanitize_edit_mode_config_payload",
 ]

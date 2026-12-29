@@ -72,7 +72,11 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(_
 sys.path.insert(0, PROJECT_ROOT)
 from shared.core.experiment_manager import apply_experiment_metadata
 from shared.core.prompt_builder import build_prompt, resolve_prompt_experiment
-from shared.core.chatgpt_logger import prune_chatgpt_logs, save_chatgpt_log
+from shared.core.chatgpt_logger import (
+    is_chatgpt_debug_files_enabled,
+    prune_chatgpt_logs,
+    save_chatgpt_log,
+)
 from apps.creator_facebook.facebook_pipeline.hook_mode import (
     build_hook_prompt,
     build_low_data_fallback_prompt_note,
@@ -1131,21 +1135,66 @@ def click_send_button(page, timeout_seconds: int = 90):
                 )
         time.sleep(1.5)
 
-    try:
-        debug_dir = os.path.join(APP_DIR, "data", "logs")
-        os.makedirs(debug_dir, exist_ok=True)
-        debug_path = os.path.join(debug_dir, f"chatgpt_send_failed_{int(time.time())}.png")
-        page.screenshot(path=debug_path)
-        print(f"         📸 Screenshot send failed: {debug_path}")
-    except Exception:
-        pass
+    if is_chatgpt_debug_files_enabled():
+        try:
+            debug_dir = os.path.join(APP_DIR, "data", "logs")
+            os.makedirs(debug_dir, exist_ok=True)
+            debug_path = os.path.join(debug_dir, f"chatgpt_send_failed_{int(time.time())}.png")
+            page.screenshot(path=debug_path)
+            print(f"         📸 Screenshot send failed: {debug_path}")
+        except Exception:
+            pass
 
     if last_error:
         raise RuntimeError(f"Không xác nhận được ChatGPT đã gửi prompt: {last_error}") from last_error
     raise RuntimeError("Nút Send không gửi được prompt sau khi thử click/mouse/requestSubmit/Enter")
 
 
-def wait_for_video_upload(page, video_path: str, timeout_seconds: int = 90) -> str:
+VIDEO_FILE_INPUT_SELECTORS = (
+    "form input[type='file'][accept*='video']",
+    "form input[type='file']:not([accept])",
+    "input[type='file'][accept*='video']",
+    "input[type='file']:not([accept*='image'])",
+    "form input[type='file']",
+    "input[type='file']",
+)
+
+
+def _select_video_file_input(page, attempt_index: int = 0):
+    """Chọn đúng `<input type='file'>` hỗ trợ video/file tổng quát trên ChatGPT.
+
+    ChatGPT hiện render nhiều thẻ `<input type='file'>` ẩn (trong đó thẻ đầu tiên thường
+    chỉ có `accept="image/*"`). Dùng `.first` mù quáng dễ bị React bỏ qua sự kiện upload
+    video khiến `wait_for_video_upload` treo hết 90 giây.
+    """
+    candidates = []
+    seen_keys = set()
+    for sel in VIDEO_FILE_INPUT_SELECTORS:
+        try:
+            loc = page.locator(sel)
+            cnt = loc.count()
+            if cnt <= 0:
+                continue
+            for idx in range(min(cnt, 4)):
+                cand = loc.nth(idx) if hasattr(loc, "nth") else loc.first
+                key = (sel, idx)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    candidates.append((f"{sel}[{idx}]", cand))
+        except Exception:
+            continue
+    if not candidates:
+        return None, ""
+    chosen_label, chosen_loc = candidates[attempt_index % len(candidates)]
+    return chosen_loc, chosen_label
+
+
+def wait_for_video_upload(
+    page,
+    video_path: str,
+    timeout_seconds: int = 90,
+    retry_upload_fn=None,
+) -> str:
     """Wait until ChatGPT visibly acknowledges the uploaded video.
 
     ``set_input_files`` only proves that the browser input received a local
@@ -1155,11 +1204,25 @@ def wait_for_video_upload(page, video_path: str, timeout_seconds: int = 90) -> s
     sending so the evidence gate can trust the visual analysis.
     """
     filename = os.path.basename(video_path or "").strip().lower()
-    deadline = time.time() + max(10, int(timeout_seconds))
+    stem = os.path.splitext(filename)[0]
+    short_stem = stem[:16] if len(stem) >= 12 else stem
+    start_ts = time.time()
+    deadline = start_ts + max(10, int(timeout_seconds))
+    retried_inputs = 0
     upload_error_markers = (
-        "upload failed", "failed to upload", "couldn't upload",
-        "không thể tải lên", "tải lên thất bại", "file quá lớn",
+        "upload failed",
+        "failed to upload",
+        "couldn't upload",
+        "could not upload",
+        "unable to upload",
+        "file upload limit",
+        "unsupported file",
+        "file type is not supported",
+        "không thể tải lên",
+        "tải lên thất bại",
+        "file quá lớn",
     )
+    last_state: dict = {}
 
     while time.time() < deadline:
         # The popup can appear after set_input_files(), not only on page load.
@@ -1168,43 +1231,65 @@ def wait_for_video_upload(page, video_path: str, timeout_seconds: int = 90) -> s
             return UPLOAD_RATE_LIMITED
 
         try:
-            body_text = page.locator("body").inner_text(timeout=2000).lower()
-        except Exception:
-            body_text = ""
-        if any(marker in body_text for marker in upload_error_markers):
-            return UPLOAD_FAILED
-
-        try:
             attachment_state = page.evaluate(
-                """(name) => {
-                    const nodes = Array.from(document.querySelectorAll(
+                r"""({ name, shortStem, errorMarkers }) => {
+                    const form =
+                        document.querySelector('form:has(#prompt-textarea), form:has(.ProseMirror), [data-composer-form]') ||
+                        document.querySelector('form') ||
+                        document.body;
+                    const formText = ((form && form.innerText) || '').toLowerCase();
+                    const toastText = Array.from(
+                        document.querySelectorAll('[role="alert"], [data-sonner-toast], .toast')
+                    )
+                        .map((el) => (el.innerText || el.textContent || '').toLowerCase())
+                        .join(' ');
+                    const errHaystack = `${formText} ${toastText}`;
+                    const errorHit = (errorMarkers || []).find((m) => errHaystack.includes(m)) || '';
+
+                    const scopeNodes = Array.from((form || document).querySelectorAll(
                         '[data-testid], [aria-label], [title], img, video, button, [role="button"]'
                     ));
-                    const text = (node) => [
+                    const nodeText = (node) => [
                         node.getAttribute('data-testid') || '',
                         node.getAttribute('aria-label') || '',
                         node.getAttribute('title') || '',
                         node.getAttribute('alt') || '',
                         node.textContent || '',
                     ].join(' ').toLowerCase();
-                    const named = Boolean(name) && nodes.some((node) => text(node).includes(name));
-                    const attachment = nodes.some((node) => {
-                        const value = text(node);
-                        return /remove.*(file|attachment)|attachment.*(file|video)|file.*(attached|uploaded)/.test(value);
-                    });
-                    const textUploading = /uploading|đang tải lên|processing video|đang xử lý video/.test(
-                        document.body.innerText.toLowerCase()
+
+                    const named = Boolean(name) && (
+                        formText.includes(name) ||
+                        scopeNodes.some((node) => {
+                            const v = nodeText(node);
+                            return v.includes(name) || (Boolean(shortStem) && v.includes(shortStem) && /\.(mp4|mov|mkv|webm|avi|m4v)|\bremove\b|\bxóa\b|\bgỡ\b/.test(v));
+                        })
                     );
-                    const spinnerUploading = Boolean(document.querySelector(
-                        'form [role="progressbar"], form .animate-spin, [data-testid*="upload-progress"]'
-                    ));
-                    const uploading = textUploading || spinnerUploading;
-                    return { named, attachment, uploading };
+                    const attachment = scopeNodes.some((node) => {
+                        const value = nodeText(node);
+                        return (
+                            /remove.*(file|attachment|video|\.(mp4|mov|mkv|webm|avi|m4v))/.test(value) ||
+                            /(xóa|gỡ).*(tệp|file|video|\.(mp4|mov|mkv|webm|avi|m4v))/.test(value) ||
+                            /attachment.*(file|video)|file.*(attached|uploaded)/.test(value)
+                        );
+                    });
+                    const textUploading = /uploading|đang tải lên|processing video|đang xử lý video/.test(formText) ||
+                        (Boolean(name) && formText.includes(`processing ${name}`));
+                    const spinnerCount = (form || document).querySelectorAll(
+                        '[role="progressbar"], .animate-spin, [data-testid*="upload-progress"]'
+                    ).length;
+                    const uploading = textUploading || spinnerCount > 0;
+                    return { named, attachment, uploading, spinnerCount, errorHit, toastText: toastText.slice(0, 160) };
                 }""",
-                filename,
+                {"name": filename, "shortStem": short_stem, "errorMarkers": list(upload_error_markers)},
             )
+            if isinstance(attachment_state, dict):
+                last_state = attachment_state
         except Exception:
             attachment_state = {}
+
+        if attachment_state.get("errorHit"):
+            print(f"      ❌ ChatGPT báo lỗi tải video lên ({attachment_state.get('errorHit')}).")
+            return UPLOAD_FAILED
 
         if (
             (attachment_state.get("named") or attachment_state.get("attachment"))
@@ -1212,11 +1297,31 @@ def wait_for_video_upload(page, video_path: str, timeout_seconds: int = 90) -> s
         ):
             print("      ✅ ChatGPT đã xác nhận video đính kèm.")
             return UPLOAD_READY
+
+        # Nếu đã qua 15s (hoặc 35s) mà composer vẫn hoàn toàn trống (không thấy chip,
+        # không thấy spinner), nghĩa là sự kiện `change` trên thẻ input trước đó bị rơi
+        # hoặc trúng nhầm thẻ `accept="image/*"`. Thử gắn lại trên thẻ input video tiếp theo!
+        elapsed = time.time() - start_ts
+        if (
+            retry_upload_fn is not None
+            and not attachment_state.get("named")
+            and not attachment_state.get("attachment")
+            and not attachment_state.get("uploading")
+            and ((retried_inputs == 0 and elapsed >= 15) or (retried_inputs == 1 and elapsed >= 35))
+        ):
+            retried_inputs += 1
+            try:
+                retry_upload_fn(retried_inputs)
+            except Exception:
+                pass
+
         time.sleep(2)
 
     print(
         "      ❌ ChatGPT không xác nhận video đính kèm sau "
-        f"{timeout_seconds} giây; không gửi prompt chỉ có caption."
+        f"{timeout_seconds} giây; không gửi prompt chỉ có caption. "
+        f"(state: named={last_state.get('named')}, attachment={last_state.get('attachment')}, "
+        f"uploading={last_state.get('uploading')}, spinners={last_state.get('spinnerCount')})"
     )
     return UPLOAD_FAILED
 
@@ -1493,7 +1598,13 @@ def read_latest_assistant_text(
 
 
 def save_chatgpt_reader_debug(page, profile_id: str | None, attempt: int, reason: str) -> None:
-    """Persist a small local diagnostic when the UI response cannot be read."""
+    """Log reader diagnostic; only write JSON to disk when SAVE_CHATGPT_DEBUG_FILES=1."""
+    if not is_chatgpt_debug_files_enabled():
+        print(
+            f"         ⚠️ Reader debug ({reason}, attempt={attempt}, "
+            f"profile={sanitize_profile_id(profile_id) or 'general'}) — bỏ lưu file debug."
+        )
+        return
     try:
         debug_dir = os.path.join(PROJECT_ROOT, "data", "chatgpt_logs")
         os.makedirs(debug_dir, exist_ok=True)
@@ -2141,6 +2252,8 @@ def analyze_video_with_chatgpt(
                 # Chờ ô nhập xuất hiện (hỗ trợ cả DOM mới ProseMirror data-composer-markdown và #prompt-textarea cũ)
                 try:
                     page.wait_for_selector(PROMPT_INPUT_SELECTOR, state="visible", timeout=25000)
+                    ensure_chat_mode_selected(page, timeout_seconds=4.0)
+                    time.sleep(0.8)
                 except Exception:
                     if page.locator(PROMPT_INPUT_SELECTOR).count() == 0 or not _locate_prompt_box(page).is_visible(timeout=500):
                         if is_cloudflare_challenge(page):
@@ -2206,11 +2319,14 @@ def analyze_video_with_chatgpt(
                 # Upload video (chỉ upload khi có file thực tế; chế độ text-only viết lại hook bỏ qua bước này)
                 if video_path and os.path.exists(video_path):
                     print("      📎 Upload video...")
-                    file_input = page.locator("input[type='file']")
-                    try:
-                        if file_input.count() == 0:
+                    def _attach_video_via_input(candidate_idx: int = 0) -> None:
+                        file_input, _input_label = _select_video_file_input(page, attempt_index=candidate_idx)
+                        if file_input is None:
                             raise RuntimeError("Không tìm thấy nút upload file")
-                        file_input.first.set_input_files(video_path)
+                        file_input.set_input_files(video_path)
+
+                    try:
+                        _attach_video_via_input(attempt - 1)
                     except Exception as upload_start_error:
                         chat_url = remember_active_chat_url(page, chat_url)
                         rate_limited = dismiss_rate_limit_dialog(page)
@@ -2226,23 +2342,28 @@ def analyze_video_with_chatgpt(
                         )
                         continue
 
-                    upload_status = wait_for_video_upload(page, video_path)
+                    upload_status = wait_for_video_upload(
+                        page,
+                        video_path,
+                        retry_upload_fn=lambda retry_idx: _attach_video_via_input((attempt - 1) + retry_idx),
+                    )
                     chat_url = remember_active_chat_url(page, chat_url)
                     if upload_status != UPLOAD_READY:
                         if upload_status == UPLOAD_RATE_LIMITED:
                             print(f"      ⏳ ChatGPT báo 'Too many requests' trong lúc upload "
                                   f"(lần {attempt}/{MAX_RATE_LIMIT_RETRIES}); đã bấm Got it.")
                         else:
-                            try:
-                                debug_dir = os.path.join(APP_DIR, "data", "logs")
-                                os.makedirs(debug_dir, exist_ok=True)
-                                debug_path = os.path.join(
-                                    debug_dir, f"chatgpt_upload_failed_{int(time.time())}.png"
-                                )
-                                page.screenshot(path=debug_path)
-                                print(f"         📸 Screenshot upload: {debug_path}")
-                            except Exception:
-                                pass
+                            if is_chatgpt_debug_files_enabled():
+                                try:
+                                    debug_dir = os.path.join(APP_DIR, "data", "logs")
+                                    os.makedirs(debug_dir, exist_ok=True)
+                                    debug_path = os.path.join(
+                                        debug_dir, f"chatgpt_upload_failed_{int(time.time())}.png"
+                                    )
+                                    page.screenshot(path=debug_path)
+                                    print(f"         📸 Screenshot upload: {debug_path}")
+                                except Exception:
+                                    pass
                             print("      🔄 Upload chưa thành công; sẽ tải lại đúng cuộc chat hiện tại.")
                         time.sleep(
                             RATE_LIMIT_RETRY_WAIT_SECONDS
@@ -2421,7 +2542,8 @@ def analyze_video_with_chatgpt(
                 source_type=source_type or "facebook",
                 status="SUCCESS",
             )
-            print(f"         💾 ChatGPT Log: {log_file}")
+            if log_file:
+                print(f"         💾 ChatGPT Log: {log_file}")
 
             context.close()
             return result
@@ -2452,11 +2574,12 @@ def analyze_video_with_chatgpt(
                 status="EXCEPTION",
                 error_message=str(e),
             )
-            try:
-                page.screenshot(path=os.path.join(APP_DIR, "chatgpt_error.png"))
-                print(f"         📸 Screenshot: chatgpt_error.png")
-            except:
-                pass
+            if is_chatgpt_debug_files_enabled():
+                try:
+                    page.screenshot(path=os.path.join(APP_DIR, "chatgpt_error.png"))
+                    print(f"         📸 Screenshot: chatgpt_error.png")
+                except:
+                    pass
             context.close()
             return None
 

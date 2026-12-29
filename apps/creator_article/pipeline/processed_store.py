@@ -10,10 +10,9 @@ import time
 from urllib.parse import urlsplit, urlunsplit
 
 from apps.creator_article.pipeline.config import PROJECT_ROOT, supabase_client
+from shared.infra.paths import ARTICLE_PROCESSED_LINKS_JSON
 
-ARTICLE_PROCESSED_LINKS_FALLBACK_PATH = os.path.join(
-    PROJECT_ROOT, "data", "article_processed_links.json"
-)
+ARTICLE_PROCESSED_LINKS_FALLBACK_PATH = str(ARTICLE_PROCESSED_LINKS_JSON)
 ARTICLE_PROCESSED_LINKS_CONFIG_KEY = "article_processed_links"
 ARTICLE_LINK_LOCK = threading.Lock()
 ARTICLE_LINKS_IN_PROGRESS: set[str] = set()

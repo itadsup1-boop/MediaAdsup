@@ -1159,6 +1159,7 @@ def validate_content(
     from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
 
     scope_dec = evaluate_domestic_life_scope(
+        channel_id=(profile or {}).get("_scope_channel_id") or str((profile or {}).get("channel_name") or "").split(" - ")[0],
         title=_compact(content.get("title_tiktok")),
         hook=selected_hook,
         description=_compact(content.get("main_idea")),

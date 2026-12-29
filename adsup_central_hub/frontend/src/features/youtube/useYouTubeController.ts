@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useToolTab } from '../../components/ui/useToolTab';
 import {
   youtubeApi,
   type YouTubeDistributionMode,
@@ -17,11 +17,7 @@ import type {
 } from './types';
 
 export function useYouTubeController() {
-  const [searchParams, setSearchParams] = useSearchParams();
-  const initialTab = (searchParams.get('tab') as YouTubeTab) || 'sources';
-  const [activeTab, setActiveTab] = useState<YouTubeTab>(
-    initialTab === 'pipeline' || initialTab === 'history' ? initialTab : 'sources',
-  );
+  const [activeTab, switchTab] = useToolTab<YouTubeTab>(['sources', 'repurpose', 'pipeline', 'history']);
 
   const [sources, setSources] = useState<YouTubeSourceRecord[]>([]);
   const [allChannels, setAllChannels] = useState<string[]>([]);
@@ -69,21 +65,6 @@ export function useYouTubeController() {
   const [showCookiePanel, setShowCookiePanel] = useState(false);
   const [rawCookieText, setRawCookieText] = useState('');
   const [savingCookies, setSavingCookies] = useState(false);
-
-  useEffect(() => {
-    const paramTab = searchParams.get('tab') as YouTubeTab | null;
-    if (paramTab && (paramTab === 'sources' || paramTab === 'pipeline' || paramTab === 'history')) {
-      setActiveTab(paramTab);
-    }
-  }, [searchParams]);
-
-  const switchTab = useCallback(
-    (next: YouTubeTab) => {
-      setActiveTab(next);
-      setSearchParams({ tab: next });
-    },
-    [setSearchParams],
-  );
 
   const fetchSources = useCallback(async (options?: { silent?: boolean }) => {
     const silent = Boolean(options?.silent);
@@ -616,6 +597,7 @@ export function useYouTubeController() {
     handleRunLoop,
     handleStop,
     openLogForSource,
+    fetchStatus,
     // History
     history,
     loadingHistory,

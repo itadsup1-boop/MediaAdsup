@@ -469,6 +469,111 @@ class ChatGPTAutomatorPluginTests(unittest.TestCase):
         self.assertFalse(rate_limited)
         self.assertEqual(raw_text, full_json)
 
+    def test_replace_prompt_text_handles_collapsed_pasted_chip(self):
+        from apps.creator_article import article_chatgpt_automator as art_cgpt
+
+        long_prompt = "Bạn là Biên tập viên. " * 400
+        expanded = {"done": False}
+
+        class _FakeKeyboard:
+            def press(self, _key):
+                pass
+
+            def insert_text(self, _txt):
+                pass
+
+        class _FakeBox:
+            def wait_for(self, **_kw):
+                pass
+
+            def click(self, **_kw):
+                pass
+
+            def evaluate(self, _js):
+                # Empty textbox while collapsed into chip; populated once expanded
+                return long_prompt if expanded["done"] else ""
+
+        class _FakePage:
+            keyboard = _FakeKeyboard()
+
+            def evaluate(self, js, *_args):
+                if "show in text field" in js.lower() and "target.click" in js:
+                    expanded["done"] = True
+                    return True
+                if "show in text field" in js.lower():
+                    return not expanded["done"]
+                return None
+
+        with (
+            patch.object(art_cgpt, "_locate_prompt_box", return_value=_FakeBox()),
+            patch.object(art_cgpt.time, "sleep", return_value=None),
+        ):
+            inserted = art_cgpt._replace_prompt_text(_FakePage(), long_prompt)
+
+        self.assertTrue(expanded["done"])
+        self.assertEqual(inserted, len(long_prompt))
+
+    def test_select_video_file_input_prefers_video_or_generic_over_image_only(self):
+        class _FakeLoc:
+            def __init__(self, tag, cnt):
+                self.tag = tag
+                self._cnt = cnt
+
+            def count(self):
+                return self._cnt
+
+            def nth(self, idx):
+                return f"{self.tag}:{idx}"
+
+        class _FakePage:
+            def locator(self, sel):
+                if sel == "form input[type='file'][accept*='video']":
+                    return _FakeLoc("video_input", 1)
+                if sel == "form input[type='file']:not([accept])":
+                    return _FakeLoc("generic_input", 1)
+                if sel == "input[type='file']":
+                    return _FakeLoc("image_first", 2)
+                return _FakeLoc("none", 0)
+
+        loc0, lbl0 = fb_cgpt._select_video_file_input(_FakePage(), attempt_index=0)
+        loc1, lbl1 = fb_cgpt._select_video_file_input(_FakePage(), attempt_index=1)
+        self.assertEqual(loc0, "video_input:0")
+        self.assertIn("accept*='video'", lbl0)
+        self.assertEqual(loc1, "generic_input:0")
+        self.assertIn(":not([accept])", lbl1)
+
+    def test_wait_for_video_upload_retries_next_input_when_composer_stays_empty(self):
+        retried = []
+        clock = {"t": 1000.0}
+
+        def fake_time():
+            return clock["t"]
+
+        def fake_sleep(sec):
+            clock["t"] += sec
+
+        class _FakePage:
+            def evaluate(self, _js, _arg):
+                # Empty before retry, attached cleanly after first retry!
+                if not retried:
+                    return {"named": False, "attachment": False, "uploading": False, "spinnerCount": 0, "errorHit": ""}
+                return {"named": True, "attachment": True, "uploading": False, "spinnerCount": 0, "errorHit": ""}
+
+        with (
+            patch.object(fb_cgpt, "dismiss_rate_limit_dialog", return_value=False),
+            patch.object(fb_cgpt.time, "time", side_effect=fake_time),
+            patch.object(fb_cgpt.time, "sleep", side_effect=fake_sleep),
+        ):
+            status = fb_cgpt.wait_for_video_upload(
+                _FakePage(),
+                "/tmp/src_clipssaver_demo.mp4",
+                timeout_seconds=45,
+                retry_upload_fn=lambda idx: retried.append(idx),
+            )
+
+        self.assertEqual(status, fb_cgpt.UPLOAD_READY)
+        self.assertEqual(retried, [1])
+
 
 if __name__ == "__main__":
     unittest.main()

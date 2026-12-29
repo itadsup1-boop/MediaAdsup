@@ -23,8 +23,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
+from shared.infra.paths import VIDEO_DECISION_LOG_DB
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_DECISION_LOG_DB_PATH = PROJECT_ROOT / "data" / "video_decision_logs.db"
+DEFAULT_DECISION_LOG_DB_PATH = VIDEO_DECISION_LOG_DB
 
 _DB_LOCK = threading.RLock()
 

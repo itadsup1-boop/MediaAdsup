@@ -1,3 +1,4 @@
+import { useToolTab } from '../../components/ui/useToolTab';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 
@@ -15,7 +16,7 @@ const AUTO_REMIX_ENABLED = false;
 
 export function useTikTokController() {
   const { isAdmin } = useAuth();
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [activeTab, setActiveTab] = useToolTab<string>(isAdmin ? ['dashboard','accounts','channels','content','api'] : ['dashboard','accounts','channels','content']);
   const [isRunning, setIsRunning] = useState(false);
   const [logs, setLogs] = useState<string[]>(['[Matrix Bot] Sẵn sàng hoạt động...']);
   const [accounts, setAccounts] = useState<any[]>([]);
@@ -33,13 +34,16 @@ export function useTikTokController() {
   const [newTime, setNewTime] = useState('');
   const [apiSettings, setApiSettings] = useState({ ai_studio_url: '', api_key: '', voice_id: '', sheet_url: '', tele_token: '', tele_chatid: '', machine_id: '1' });
 
+  const [accountsError, setAccountsError] = useState('');
   const fetchAccounts = () => {
     fetch(`/api/tiktok/accounts`)
       .then(res => res.json())
       .then(data => {
-        if (!data.error) setAccounts(data);
+        if (!Array.isArray(data)) throw new Error();
+        setAccounts(data);
+        setAccountsError('');
       })
-      .catch(console.error);
+      .catch(() => setAccountsError('Không tải được danh sách tài khoản TikTok.'));
   };
 
   const [aiProvider, setAiProvider] = useState<string>('chatgpt');
@@ -98,11 +102,7 @@ export function useTikTokController() {
       .catch(() => {});
   };
 
-  useEffect(() => {
-    if (!AUTO_REMIX_ENABLED && activeTab === 'clone') {
-      setActiveTab('dashboard');
-    }
-  }, [activeTab]);
+
 
   useEffect(() => {
     fetchAccounts();
@@ -316,6 +316,8 @@ export function useTikTokController() {
     handleChannelSubtitleFontSize,
     handleChannelTitleSettings,
     handleChannelContentSettings,
+    handleChannelIntroVideoSettings,
+    handleChannelContentVideoSettings,
     handleSaveChannelRenderSettings,
     handleApplySubtitleToAllChannels,
     handleApplyTitleToAllChannels,
@@ -377,6 +379,7 @@ export function useTikTokController() {
 
 
   return {
+    accountsError,
     activeTab,
     setActiveTab,
     isRunning,
@@ -430,6 +433,8 @@ export function useTikTokController() {
     handleChannelSubtitleFontSize,
     handleChannelTitleSettings,
     handleChannelContentSettings,
+    handleChannelIntroVideoSettings,
+    handleChannelContentVideoSettings,
     handleSaveChannelRenderSettings,
     handleApplySubtitleToAllChannels,
     handleApplyTitleToAllChannels,

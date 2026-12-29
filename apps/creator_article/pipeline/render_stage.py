@@ -47,8 +47,9 @@ def render_production_job_video(
     from apps.creator_article.media_planner import plan_media_for_job, retry_missing_media_for_job
     from shared.core.video.visual_plan import evaluate_job_media_readiness, validate_visual_plan_schema
 
-    # Gom toàn bộ ảnh thật đã cào trực tiếp từ bài báo gốc làm nguồn ảnh báo chí dự phòng hợp lệ
+    # Gom toàn bộ ảnh & video thật đã cào trực tiếp từ bài báo gốc (ưu tiên video tình huống thực tế của bài báo)
     article_image_assets: list[Any] = []
+    article_video_assets: list[Any] = []
     if isinstance(article_data, dict):
         seen_paths: set[str] = set()
         for item in article_data.get("image_assets") or []:
@@ -68,6 +69,29 @@ def render_production_job_video(
                         "source_name": str(article_data.get("source_name") or "article_source"),
                     }
                 )
+        seen_vid_paths: set[str] = set()
+        for v_item in article_data.get("video_assets") or []:
+            if isinstance(v_item, dict):
+                vp = str(v_item.get("path") or v_item.get("local_path") or "").strip()
+                if vp and vp not in seen_vid_paths:
+                    seen_vid_paths.add(vp)
+                    article_video_assets.append(v_item)
+        for vid_path in article_data.get("videos") or []:
+            vp = str(vid_path or "").strip()
+            if vp and vp not in seen_vid_paths:
+                seen_vid_paths.add(vp)
+                article_video_assets.append(
+                    {
+                        "path": vp,
+                        "source_url": str(article_data.get("source_url") or article_url or ""),
+                        "source_name": str(article_data.get("source_name") or "article_source"),
+                    }
+                )
+        if article_video_assets:
+            print(
+                f"   [KÊNH {id_tiktok}] 🎥 Phát hiện {len(article_video_assets)} video gốc trong bài báo "
+                "— ưu tiên ghép trực tiếp vào video tình huống!"
+            )
 
     trace_pipeline_step(
         id_tiktok, article_url, "media_assets", "started", normalize_url_fn=normalize_article_url
@@ -76,6 +100,7 @@ def render_production_job_video(
         plan_res = plan_media_for_job(
             prod_job_id,
             article_image_assets=article_image_assets or None,
+            article_video_assets=article_video_assets or None,
         )
     except Exception as plan_err:
         raise PipelineStageError(
@@ -99,6 +124,7 @@ def render_production_job_video(
             plan_res = retry_missing_media_for_job(
                 prod_job_id,
                 article_image_assets=article_image_assets or None,
+                article_video_assets=article_video_assets or None,
             )
             plan_obj = plan_res.get("plan") or {}
             readiness = evaluate_job_media_readiness(
@@ -538,9 +564,12 @@ def render_legacy_slideshow_video(
         id_tiktok, article_url, "render", "started", normalize_url_fn=normalize_article_url
     )
     output_video_path = os.path.join(job_dir, f"final_{id_tiktok}_{int(time.time())}.mp4")
-    appended_video_path = downloaded_videos[0] if downloaded_videos else None
+    from shared.core.video.editorial_cut import get_editorial_plan
+    plan = get_editorial_plan(ai_result, article_data.get("source_name"), photos=True)
+    appended_video_path = downloaded_videos[0] if downloaded_videos and not plan else None
     try:
         create_article_video(
+            **({"editorial_plan": plan} if plan else {}),
             id_tiktok=id_tiktok,
             image_paths=downloaded_imgs,
             hook_voice_path=voice_hook_path,
@@ -562,7 +591,7 @@ def render_legacy_slideshow_video(
     if not os.path.exists(output_video_path):
         raise PipelineStageError("rendered", "RENDER_FAILED", "Render FFmpeg không tạo ra file MP4.")
     article_source_name = str(article_data.get("source_name") or "").strip()
-    if article_source_name:
+    if article_source_name and not plan:
         try:
             apply_source_credit(output_video_path, article_source_name)
             print(f"   [KÊNH {id_tiktok}] 🏷️ Đã gắn nguồn: {article_source_name}")
@@ -578,7 +607,7 @@ def render_legacy_slideshow_video(
         normalize_url_fn=normalize_article_url, metadata={"output": output_video_path},
     )
 
-    subtitle_ass_path = output_video_path.replace(".mp4", "_body.ass")
+    subtitle_ass_path = "" if plan else output_video_path.replace(".mp4", "_body.ass")
     trace_pipeline_step(
         id_tiktok, article_url, "video_qa", "started", normalize_url_fn=normalize_article_url
     )

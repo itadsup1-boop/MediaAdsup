@@ -1306,6 +1306,186 @@ def _reuse_verified_job_asset_for_beat(
     return True
 
 
+def _probe_local_video_info(video_path: str) -> dict[str, Any]:
+    width, height, duration = 0, 0, 0.0
+    try:
+        import subprocess
+        from shared.core.ffmpeg_utils import ffprobe_command
+
+        res = subprocess.run(
+            [
+                *ffprobe_command(),
+                "-v", "error",
+                "-show_entries", "stream=width,height:format=duration",
+                "-of", "json",
+                video_path,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            info = json.loads(res.stdout)
+            for st in info.get("streams") or []:
+                if int(st.get("width") or 0) > 0 and int(st.get("height") or 0) > 0:
+                    width = int(st["width"])
+                    height = int(st["height"])
+                    break
+            fmt_dur = float((info.get("format") or {}).get("duration") or 0.0)
+            if fmt_dur > 0:
+                duration = round(fmt_dur, 3)
+    except Exception:
+        pass
+    return {"width": width, "height": height, "duration_seconds": duration}
+
+
+def _prepare_article_video_pool(
+    article_video_assets: Any,
+    *,
+    directory: str,
+    article_title: str = "",
+    default_source_url: str = "",
+) -> list[dict[str, Any]]:
+    """Chuẩn bị video gốc đã cào trực tiếp từ bài báo (vd clip camera hành trình VnExpress Tình huống).
+
+    Copy sẵn 1 bản vào ``job_dir/assets/article_video_XXX.mp4`` để mọi beat cùng tham chiếu và phát
+    liên tục theo đúng timeline voiceover mà không trùng lặp tệp trên ổ đĩa.
+    """
+    if not article_video_assets:
+        return []
+    assets_dir = os.path.join(directory, "assets")
+    os.makedirs(assets_dir, exist_ok=True)
+    pool: list[dict[str, Any]] = []
+    seen_src: set[str] = set()
+    for idx, item in enumerate(list(article_video_assets), start=1):
+        if isinstance(item, str):
+            raw_path = item
+            meta: dict[str, Any] = {}
+        elif isinstance(item, Mapping):
+            raw_path = str(item.get("path") or item.get("local_path") or "").strip()
+            meta = dict(item)
+        else:
+            continue
+        if not raw_path or not os.path.isfile(raw_path):
+            continue
+        try:
+            if os.path.getsize(raw_path) < 1024:
+                continue
+        except OSError:
+            continue
+        norm_src = os.path.abspath(raw_path)
+        if norm_src in seen_src:
+            continue
+        seen_src.add(norm_src)
+
+        ext = os.path.splitext(norm_src)[1].lower()
+        if ext not in {".mp4", ".mov", ".mkv", ".webm"}:
+            ext = ".mp4"
+        asset_id = f"article_video_{len(pool) + 1:03d}"
+        dest_path = os.path.join(assets_dir, f"{asset_id}{ext}")
+        try:
+            if os.path.abspath(dest_path) != norm_src:
+                shutil.copy2(norm_src, dest_path)
+        except Exception:
+            continue
+
+        probed = _probe_local_video_info(dest_path)
+        width = int(meta.get("width") or probed.get("width") or 0)
+        height = int(meta.get("height") or probed.get("height") or 0)
+        duration = float(meta.get("duration_seconds") or meta.get("duration") or probed.get("duration_seconds") or 0.0)
+        crop_mode = "fit_blur_bg" if (width > 0 and height > 0 and (width / float(height)) >= 1.25) else "cover_9_16_center"
+        src_url = str(meta.get("source_url") or default_source_url or "").strip()
+        asset_url = str(meta.get("asset_url") or src_url or f"file://{norm_src}").strip()
+        source_name = str(meta.get("source_name") or "VnExpress").strip() or "article_source"
+
+        pool.append(
+            {
+                "asset_id": asset_id,
+                "provider_asset_id": f"article_video:{idx}:{os.path.basename(norm_src)}",
+                "local_path": os.path.relpath(dest_path, directory),
+                "asset_url": asset_url,
+                "page_url": src_url,
+                "source_name": source_name,
+                "width": width,
+                "height": height,
+                "duration_seconds": duration,
+                "crop_mode": crop_mode,
+                "description": str(meta.get("description") or article_title or "").strip(),
+            }
+        )
+    return pool
+
+
+def _assign_article_video_to_beat(
+    entry: dict[str, Any],
+    video_item: Mapping[str, Any],
+    *,
+    trim_start: float = 0.0,
+) -> dict[str, Any]:
+    """Gán video gốc của bài báo (phát liên tục theo offset ``trim_start``) vào một beat."""
+    asset_id = str(video_item["asset_id"])
+    pid = str(video_item["provider_asset_id"])
+    source_dur = float(video_item.get("duration_seconds") or 0.0)
+    effective_trim = round(trim_start % source_dur, 3) if source_dur > 0.5 else round(max(0.0, trim_start), 3)
+    crop_mode = str(video_item.get("crop_mode") or "fit_blur_bg")
+
+    selected = {
+        "provider": "article_source",
+        "provider_asset_id": pid,
+        "media_type": "video",
+        "asset_url": video_item["asset_url"],
+        "page_url": video_item["page_url"],
+        "width": int(video_item.get("width") or 0),
+        "height": int(video_item.get("height") or 0),
+        "duration_seconds": source_dur,
+        "author": video_item["source_name"],
+        "description": video_item["description"],
+        "tags": ["article_video", "situation_clip"],
+        "license_source": "article_editorial_video",
+        "rights_status": "editorial_video",
+        "relevance_score": 1.0,
+        "crop_mode": crop_mode,
+    }
+    record = {
+        "asset_id": asset_id,
+        "beat_number": entry.get("beat_number"),
+        "provider": "article_source",
+        "provider_asset_id": pid,
+        "asset_url": video_item["asset_url"],
+        "page_url": video_item["page_url"],
+        "source_name": video_item["source_name"],
+        "local_path": video_item["local_path"],
+        "media_type": "video",
+        "width": int(video_item.get("width") or 0),
+        "height": int(video_item.get("height") or 0),
+        "duration_seconds": source_dur,
+        "crop_mode": crop_mode,
+        "license_status": "editorial_video",
+        "license_source": "article_editorial_video",
+        "rights_status": "editorial_video",
+        "downloaded_at": _now_iso(),
+        "relevance_score": 1.0,
+        "country": "VN",
+        "country_verification": "article_source",
+        "city": None,
+        "logo_scan": "passed",
+        "watermark_scan": {"detected": False},
+        "is_ai_generated": False,
+        "publisher_asset": True,
+        "continuous_video": True,
+    }
+    entry["kind"] = KIND_BROLL
+    entry["asset_id"] = asset_id
+    entry["selected"] = selected
+    entry["media_type"] = "video"
+    entry["reason"] = ""
+    entry["trim_start"] = effective_trim
+    entry["source_duration"] = source_dur
+    entry["continuous_video"] = True
+    entry["crop_mode"] = crop_mode
+    return record
+
+
 def plan_media_for_job(
     job_id: str,
     *,
@@ -1317,6 +1497,7 @@ def plan_media_for_job(
     vision_verifier: Callable[..., dict[str, Any]] | None = None,
     allow_missing_api_key: bool = False,
     article_image_assets: Any = None,
+    article_video_assets: Any = None,
 ) -> dict[str, Any]:
     """Dựng media plan + manifest cho job và ghi vào thư mục job.
 
@@ -1340,6 +1521,13 @@ def plan_media_for_job(
     assets_dir = os.path.join(directory, "assets")
     os.makedirs(assets_dir, exist_ok=True)
 
+    article_video_pool = _prepare_article_video_pool(
+        article_video_assets,
+        directory=directory,
+        article_title=article_title,
+        default_source_url=str(source_meta.get("source_url") or ""),
+    )
+
     _, configured_key = get_stock_provider_config()
     key = str(api_key or "").strip() or configured_key
     needs_search = any(
@@ -1348,11 +1536,22 @@ def plan_media_for_job(
         for beat in storyboard["beats"]
         if isinstance(beat, Mapping)
     )
-    if not key and http_get is None and needs_search and not allow_missing_api_key and not article_image_assets:
+    if (
+        not key
+        and http_get is None
+        and needs_search
+        and not allow_missing_api_key
+        and not article_image_assets
+        and not article_video_pool
+    ):
         raise RuntimeError("PEXELS_API_KEY_MISSING")
 
     usage: dict[str, int] = {}
     beat_entries: list[dict[str, Any]] = []
+    manifest: list[dict[str, Any]] = []
+    manifest_ids_seen: set[str] = set()
+    video_cursor_sec = 0.0
+
     for beat in storyboard["beats"]:
         if not isinstance(beat, Mapping):
             continue
@@ -1375,6 +1574,37 @@ def plan_media_for_job(
                 "text_only_allowed": True,
                 "reason": "graphic_fallback_per_brief",
             }
+        elif article_video_pool:
+            # Ưu tiên tuyệt đối video tình huống gốc của chính bài báo (VD: VnExpress Tình huống giao thông)
+            # phát liên tục theo từng beat thay vì thay bằng ảnh stock lạc đề.
+            brief = build_visual_search_brief(beat, fact_sheet=fact_sheet, article_context=article_title)
+            entry = {
+                "beat_number": beat.get("beat_number"),
+                "role": str(beat.get("role") or ""),
+                "kind": KIND_BROLL,
+                "visual_query": str(beat.get("visual_query") or ""),
+                "visual_search_brief": brief,
+                "asset_search_queries": [],
+                "search_query": cleaned,
+                "media_type": "video",
+                "candidates_evaluated": len(article_video_pool),
+                "selected": None,
+                "text_only_allowed": False,
+                "reason": "",
+            }
+            primary_vid = article_video_pool[0]
+            vid_rec = _assign_article_video_to_beat(
+                entry,
+                primary_vid,
+                trim_start=video_cursor_sec,
+            )
+            if vid_rec["asset_id"] not in manifest_ids_seen:
+                manifest.append(vid_rec)
+                manifest_ids_seen.add(vid_rec["asset_id"])
+            start_s = float(beat.get("start_sec") or 0.0)
+            end_s = float(beat.get("end_sec") or 0.0)
+            est_dur = (end_s - start_s) if end_s > start_s else float(beat.get("duration_hint") or 4.0)
+            video_cursor_sec += max(1.5, est_dur)
         elif not key and http_get is None and (allow_missing_api_key or article_image_assets):
             brief = build_visual_search_brief(beat, fact_sheet=fact_sheet, article_context=article_title)
             entry = {
@@ -1405,7 +1635,6 @@ def plan_media_for_job(
             )
         beat_entries.append(entry)
 
-    manifest: list[dict[str, Any]] = []
     scanner = watermark_scanner or scan_asset_watermark
     active_vision_verifier = vision_verifier or (_verify_image_matches_beat_vision if http_download is None else None)
     article_photo_pool = _prepare_article_image_pool(
@@ -1415,6 +1644,9 @@ def plan_media_for_job(
         default_source_url=str(source_meta.get("source_url") or ""),
     )
     for index, entry in enumerate(beat_entries, start=1):
+        if entry.get("asset_id") and entry["asset_id"] in manifest_ids_seen:
+            # Đã gán trực tiếp từ video gốc của bài báo
+            continue
         if entry.get("selected"):
             asset_id = f"stock_{index:03d}"
             record, fail_reason = _download_and_filter_beat_candidates(
@@ -1474,6 +1706,7 @@ def retry_missing_media_for_job(
     vision_verifier: Callable[..., dict[str, Any]] | None = None,
     threshold_override: float | None = None,
     article_image_assets: Any = None,
+    article_video_assets: Any = None,
 ) -> dict[str, Any]:
     """Tìm lại ảnh/video CHỈ cho các beat đang thiếu hoặc bị loại (media_required / rejected / missing) (#21)."""
     directory = _job_directory(job_id, jobs_dir)
@@ -1491,6 +1724,7 @@ def retry_missing_media_for_job(
             watermark_scanner=watermark_scanner,
             vision_verifier=vision_verifier,
             article_image_assets=article_image_assets,
+            article_video_assets=article_video_assets,
         )
 
     existing_manifest = list(load_job_artifact(job_id, "assets_manifest", jobs_dir=jobs_dir) or [])

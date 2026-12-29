@@ -17,11 +17,49 @@ from apps.creator_facebook.facebook_pipeline.config import (
 from apps.creator_facebook.facebook_pipeline.hook_mode import filter_qa_blocking_errors
 from shared.core.channel_editorial import TARGET_VOICE_SPEED, get_channel_voice_speed
 from shared.core.pipeline_state import PipelineStageError
+from shared.core.video.edit_mode_config import (
+    resolve_channel_body_brand_frame,
+    resolve_channel_intro_frame,
+)
 from shared.core.video.source_credit import SourceCreditError, apply_source_credit
 from shared.core.video_qa import run_video_qa
 from shared.modules.subtitle_renderer import generate_text_ass
 from shared.modules.video_remix import conform_video_passthrough, create_video_title_script_mode
 from shared.services.tts_api import create_voice_full_pipeline, probe_audio_duration
+
+
+def _resolve_outro_only_trim_end(ai_result: dict, source_dur: float) -> float | None:
+    """Return a trim-end timestamp when detected frame bands appear ONLY in the trailing outro.
+
+    When ChatGPT Vision found no full-video frame (``have_frame_ai`` is False) and OpenCV
+    only detected trailing outro bands starting at >= 65% of ``source_dur`` (covering < 35%),
+    trimming the outro preserves the clean body footage instead of covering the whole body
+    with a brand frame.
+    """
+    if source_dur <= 0 or bool((ai_result or {}).get("have_frame_ai")):
+        return None
+    raw_intervals = (ai_result or {}).get("frame_intervals")
+    if not isinstance(raw_intervals, (list, tuple)) or not raw_intervals:
+        return None
+    parsed: list[tuple[float, float]] = []
+    for seg in raw_intervals:
+        if not isinstance(seg, (list, tuple)) or len(seg) < 2:
+            continue
+        try:
+            s_val, e_val = float(seg[0]), float(seg[1])
+        except (TypeError, ValueError):
+            continue
+        if e_val > s_val >= 0.0:
+            parsed.append((s_val, e_val))
+    if not parsed:
+        return None
+    earliest_start = min(s for s, _ in parsed)
+    total_covered = sum(max(0.0, e - s) for s, e in parsed)
+    if earliest_start >= max(3.0, source_dur * 0.65) and (total_covered / source_dur) < 0.35:
+        trim_end = round(max(2.0, earliest_start - 0.15), 3)
+        if trim_end < source_dur:
+            return trim_end
+    return None
 
 
 def synthesize_fb_voices(
@@ -200,7 +238,16 @@ def dispatch_fb_render_and_qa(
             f"logo={custom_render_kwargs['enable_logo']}"
         )
 
-    if pass_through:
+    from shared.core.video.editorial_cut import get_editorial_plan
+    plan = get_editorial_plan(ai_result, source.get("source_name"))
+    if plan and not pass_through and not title_only and script_voice_path and hook_voice_path:
+        render_result = edit_no_frame_fn(
+            source_video=dl["path"], hook_voice_path=hook_voice_path, hook_text=hook or title,
+            work_dir=work_dir, job_id=job_id, source=source, body_voice_path=script_voice_path,
+            beats=ai_result["beats"], channel_id=target_tiktok_id, editorial_plan=plan,
+            enable_delogo=custom_render_kwargs.get("enable_delogo"),
+        )
+    elif pass_through:
         print("      🧷 [4/6] Mode GIỮ NGUYÊN: chuẩn hóa video gốc về spec upload...")
         conform_output = os.path.join(work_dir, f"passthrough_{job_id}.mp4")
         render_result = conform_video_passthrough(dl["path"], conform_output, work_dir=work_dir)
@@ -228,9 +275,13 @@ def dispatch_fb_render_and_qa(
             subtitle_ass_path = ""
 
         is_tele_src = source.get("is_telegram_bot", False)
-        raw_title_frame = source.get("title_frame_path")
-        intro_frame_path = (
-            download_asset_safe("frame", raw_title_frame) if is_tele_src else (raw_title_frame or FRAME_PATH)
+        intro_frame_path = resolve_channel_intro_frame(
+            target_tiktok_id,
+            source_title_frame=source.get("title_frame_path"),
+            fallback_frame=FRAME_PATH,
+            is_telegram_bot=bool(is_tele_src),
+            project_root=PROJECT_ROOT,
+            asset_resolver=download_asset_safe,
         )
         body_frame_for_ts = intro_frame_path or ""
         if is_customized and mode_cfg:
@@ -342,22 +393,33 @@ def dispatch_fb_render_and_qa(
                 with_frame_kwargs["enable_body_frame"] = bool(mode_cfg.get("body_frame_enabled", True))
             render_result = edit_with_frame_fn(**with_frame_kwargs)
         else:
+            is_tele_src = bool(source.get("is_telegram_bot", False))
             no_frame_body_start_sec = 0.0
+            no_frame_body_end_sec: float | None = None
             no_frame_disable_music = False
             no_frame_body_frame_path = (
-                download_asset_safe("frame", source.get("content_frame_path"))
+                resolve_channel_body_brand_frame(
+                    target_tiktok_id,
+                    source_content_frame=source.get("content_frame_path"),
+                    source_title_frame=source.get("title_frame_path"),
+                    fallback_frame=FRAME_PATH,
+                    is_telegram_bot=is_tele_src,
+                    project_root=PROJECT_ROOT,
+                    asset_resolver=download_asset_safe,
+                )
                 if channel_force_frame and title_only
                 else ""
             )
             if is_customized and mode_cfg and mode_cfg.get("body_frame_enabled"):
-                _ch_content = os.path.join(
-                    PROJECT_ROOT, "assets", "channels", str(target_tiktok_id or "Adsupnews"), "frame_content.png"
+                no_frame_body_frame_path = resolve_channel_body_brand_frame(
+                    target_tiktok_id,
+                    source_content_frame=source.get("content_frame_path"),
+                    source_title_frame=source.get("title_frame_path"),
+                    fallback_frame=FRAME_PATH,
+                    is_telegram_bot=is_tele_src,
+                    project_root=PROJECT_ROOT,
+                    asset_resolver=download_asset_safe,
                 )
-                no_frame_body_frame_path = (
-                    download_asset_safe("frame", source.get("content_frame_path"))
-                    or (_ch_content if os.path.exists(_ch_content) else "")
-                    or (FRAME_PATH if os.path.exists(FRAME_PATH) else "")
-                ) or ""
             if detected_competitor_frame and (hook_then_original or title_only):
                 raw_end = ai_result.get("detected_competitor_frame_end_sec")
                 parsed_end = None
@@ -378,15 +440,54 @@ def dispatch_fb_render_and_qa(
                             f"→ Intro che Frame kênh, Body cắt từ {cut_time:.2f}s/{source_dur:.2f}s giữ tiếng gốc"
                         )
                     else:
-                        raise PipelineStageError(
-                            "rendered", "SOURCE_FRAME_REVIEW",
-                            "Frame nguồn kéo dài, cần duyệt hoặc chọn video sạch.", retryable=False,
+                        no_frame_body_frame_path = resolve_channel_body_brand_frame(
+                            target_tiktok_id,
+                            source_content_frame=source.get("content_frame_path"),
+                            source_title_frame=source.get("title_frame_path"),
+                            fallback_frame=FRAME_PATH,
+                            is_telegram_bot=is_tele_src,
+                            project_root=PROJECT_ROOT,
+                            asset_resolver=download_asset_safe,
                         )
+                        if no_frame_body_frame_path:
+                            print(
+                                f"      🖼️ [Hook + Video gốc | FRAME ĐỐI THỦ SUỐT VIDEO] Mốc cắt {cut_time:.2f}s >= 2/3 video "
+                                f"→ phủ Frame thương hiệu cho Body ({os.path.basename(no_frame_body_frame_path)})"
+                            )
+                        else:
+                            raise PipelineStageError(
+                                "rendered", "SOURCE_FRAME_REVIEW",
+                                "Frame nguồn kéo dài và không có Frame thương hiệu để che.", retryable=False,
+                            )
                 else:
-                    raise PipelineStageError(
-                        "rendered", "SOURCE_FRAME_REVIEW",
-                        "Chưa xác định thời điểm kết thúc frame nguồn.", retryable=False,
-                    )
+                    outro_trim_end = _resolve_outro_only_trim_end(ai_result, source_dur)
+                    if outro_trim_end is not None:
+                        no_frame_body_end_sec = outro_trim_end
+                        print(
+                            f"      ✂️ [Hook + Video gốc | OUTRO FRAME CUỐI VIDEO] "
+                            f"Frame chỉ xuất hiện ở cuối video ({ai_result.get('frame_intervals')}) "
+                            f"→ giữ Body sạch và cắt kết thúc tại {outro_trim_end:.2f}s/{source_dur:.2f}s"
+                        )
+                    else:
+                        no_frame_body_frame_path = resolve_channel_body_brand_frame(
+                            target_tiktok_id,
+                            source_content_frame=source.get("content_frame_path"),
+                            source_title_frame=source.get("title_frame_path"),
+                            fallback_frame=FRAME_PATH,
+                            is_telegram_bot=is_tele_src,
+                            project_root=PROJECT_ROOT,
+                            asset_resolver=download_asset_safe,
+                        )
+                        if no_frame_body_frame_path:
+                            print(
+                                "      🖼️ [Hook + Video gốc | CÓ FRAME ĐỐI THỦ] Không rõ mốc mất frame "
+                                f"→ phủ Frame thương hiệu cho Body ({os.path.basename(no_frame_body_frame_path)})"
+                            )
+                        else:
+                            raise PipelineStageError(
+                                "rendered", "SOURCE_FRAME_REVIEW",
+                                "Chưa xác định thời điểm kết thúc frame nguồn và thiếu Frame thương hiệu.", retryable=False,
+                            )
 
             no_frame_kwargs: dict[str, Any] = dict(
                 source_video=dl["path"],
@@ -417,15 +518,18 @@ def dispatch_fb_render_and_qa(
                 body_frame_path=no_frame_body_frame_path,
             )
             _src_name_for_credit = str(source.get("source_name") or "").strip()
-            if _src_name_for_credit:
+            if _src_name_for_credit or no_frame_body_end_sec is not None:
                 import inspect as _inspect
 
                 try:
                     sig_params = _inspect.signature(edit_no_frame_fn).parameters
-                    if "source_name" in sig_params or any(
+                    accepts_var_kw = any(
                         p.kind == _inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
-                    ):
+                    )
+                    if _src_name_for_credit and ("source_name" in sig_params or accepts_var_kw):
                         no_frame_kwargs["source_name"] = _src_name_for_credit
+                    if no_frame_body_end_sec is not None and ("body_end_sec" in sig_params or accepts_var_kw):
+                        no_frame_kwargs["body_end_sec"] = no_frame_body_end_sec
                 except (TypeError, ValueError):
                     pass
             if is_customized:
@@ -470,12 +574,15 @@ def dispatch_fb_render_and_qa(
     from shared.core.video.video_qa import compare_source_vs_output_freeze, resolve_qa_upload_decision
 
     subtitle_ass_path = os.path.join(work_dir, f"subtitle_{job_id}.ass")
+    if isinstance(render_result, dict) and render_result.get("subtitle_ass_path"):
+        subtitle_ass_path = render_result["subtitle_ass_path"]
     preserve_orig = bool(hook_then_original or title_only or pass_through)
     source_video_path = str((dl or {}).get("path") or "")
     qa_raw = run_video_qa(
         final_path,
         subtitle_ass_path=subtitle_ass_path if os.path.exists(subtitle_ass_path) else "",
-        watermark_detected=watermark_still_detected,
+        watermark_detected=watermark_still_detected or bool(ai_result.get("watermark_detected")),
+        watermark_details=render_result.get("watermark_details") if isinstance(render_result, dict) else None,
         source_video_path=source_video_path if os.path.exists(source_video_path) else "",
     )
     src_cmp = getattr(qa_raw, "source_comparison", None)
@@ -494,6 +601,8 @@ def dispatch_fb_render_and_qa(
         source_comparison=src_cmp,
     )
     if getattr(qa_result, "final_decision", "PASS" if getattr(qa_result, "passed", False) else "REJECT") in {"REVIEW", "REJECT"}:
+        from shared.core.runtime.production_health import watermark_evidence
+        evidence = watermark_evidence(final_path, qa_result, target_tiktok_id)
         qa_status = "qa_review" if qa_result.final_decision == "REVIEW" else "qa_failed"
         append_fb_quality_log(
             "facebook",
@@ -502,6 +611,10 @@ def dispatch_fb_render_and_qa(
             qa_status,
             qa_result.decision_reason,
             stage=qa_status,
+            channel_id=target_tiktok_id,
+            evidence_path=evidence,
+            source_type={"group": "facebook_group", "page": "facebook_page"}.get(
+                source.get("source_type"), source.get("source_type") or "facebook_page"),
             item_id=video.get("url", ""),
             qa=qa_result.to_dict(),
         )

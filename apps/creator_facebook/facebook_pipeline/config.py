@@ -47,7 +47,9 @@ FACEBOOK_DEFAULT_TARGET_CHANNEL = "Adsupnews"
 # Social source videos keep their original visual treatment. Karaoke captions
 # are reserved for the article pipeline, which uses article_ffmpeg.py.
 FACEBOOK_KARAOKE_SUBTITLES_ENABLED = False
-QUALITY_LOG_PATH = os.path.join(PROJECT_ROOT, "data", "quality_log.jsonl")
+from shared.infra.paths import QUALITY_LOG as _CANONICAL_QUALITY_LOG
+
+QUALITY_LOG_PATH = str(_CANONICAL_QUALITY_LOG)
 
 
 def detect_source_logo_regions(

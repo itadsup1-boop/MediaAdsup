@@ -15,7 +15,7 @@ from shared.services import sheet_api as _sheet_api
 
 DEFAULT_SHEET_URL = (
     "https://script.google.com/macros/s/"
-    "AKfycbyW2cMY-3kh2qUMWwc2Tta8BrqrZY1mZLhDyQ1i8G94J9QX7LCr7LY2Brri54PVWmcC/exec"
+    "AKfycbwS_jx74DesFRoGx1ZnCp-cwpUuCqc-d1FFLDwyIIirbGpFI_iGmZORCTcKtxnjtCQ/exec"
 )
 
 

@@ -173,9 +173,34 @@ export interface RegisteredChannelSummary {
   has_frame_content: boolean;
   has_editorial: boolean;
   has_routing: boolean;
+  hashtags?: string[];
+  hashtags_enabled?: boolean;
 }
 
 export interface RegisteredChannelsResponse {
   items: RegisteredChannelSummary[];
   total: number;
+}
+
+export interface ChannelHashtagItem {
+  channel_id: string;
+  label: string;
+  owner?: string;
+  enabled: boolean;
+  hashtags: string[];
+  hashtags_text: string;
+  strip_existing: boolean;
+  updated_at?: string;
+  preview?: string;
+}
+
+export interface ChannelHashtagsResponse {
+  items: ChannelHashtagItem[];
+  total: number;
+}
+
+export interface ChannelHashtagUpdatePayload {
+  enabled: boolean;
+  hashtags: string[];
+  strip_existing: boolean;
 }

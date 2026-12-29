@@ -1,17 +1,18 @@
-import { Link } from 'react-router-dom';
+import ToolTabs from '../components/ui/ToolTabs';
 import {
   AlertCircle,
   CheckCircle2,
   History,
   KeyRound,
   PlaySquare,
-  Sliders,
+  Shuffle,
   Terminal,
 } from 'lucide-react';
 import ToolPageHeader from '../components/ui/ToolPageHeader';
 import YouTubeCookiesPanel from '../features/youtube/components/YouTubeCookiesPanel';
 import YouTubeHistoryTab from '../features/youtube/components/YouTubeHistoryTab';
 import YouTubePipelineTab from '../features/youtube/components/YouTubePipelineTab';
+import YouTubeRepurposeTab from '../features/youtube/components/YouTubeRepurposeTab';
 import YouTubeSourcesTab from '../features/youtube/components/YouTubeSourcesTab';
 import { useYouTubeController } from '../features/youtube/useYouTubeController';
 import './ToolYouTube.css';
@@ -22,8 +23,8 @@ export default function ToolYouTube() {
   return (
     <div className="yt-page">
       <ToolPageHeader
-        title="Tool YouTube Shorts (Đa Luồng Riêng Biệt)"
-        description="Mỗi kênh YouTube bạn chọn sẽ chạy bằng 1 luồng xử lý riêng biệt song song, tự điều phối sang các kênh TikTok rảnh khác nhau (không đụng profile Chrome, không trùng bài cũ)"
+        title="YouTube Shorts"
+        description="Chọn nguồn YouTube và kênh TikTok nhận video."
         status={
           <span className={`status-pill ${ctrl.isRunning ? 'status-pill--success' : 'status-pill--info'}`}>
             <PlaySquare size={13} />{' '}
@@ -36,37 +37,14 @@ export default function ToolYouTube() {
         }
       />
 
-      {/* TOP TABS */}
-      <div className="yt-tabs-bar" role="tablist" aria-label="Các mục Tool YouTube Shorts">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={ctrl.activeTab === 'sources'}
-          className={`yt-tab-btn ${ctrl.activeTab === 'sources' ? 'active' : ''}`}
-          onClick={() => ctrl.switchTab('sources')}
-        >
-          <PlaySquare size={15} /> Nguồn Kênh &amp; Phân Kênh ({ctrl.sources.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={ctrl.activeTab === 'pipeline'}
-          className={`yt-tab-btn ${ctrl.activeTab === 'pipeline' ? 'active' : ''}`}
-          onClick={() => ctrl.switchTab('pipeline')}
-        >
-          <Terminal size={15} /> Chạy Pipeline &amp; Log{' '}
-          {ctrl.runningCount > 0 ? `(${ctrl.runningCount} luồng ●)` : ctrl.isRunning ? '●' : ''}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={ctrl.activeTab === 'history'}
-          className={`yt-tab-btn ${ctrl.activeTab === 'history' ? 'active' : ''}`}
-          onClick={() => ctrl.switchTab('history')}
-        >
-          <History size={15} /> Lịch Sử Đã Dựng
-        </button>
-
+      <div className="hub-tab-line">
+        <ToolTabs ariaLabel="YouTube Shorts" activeTab={ctrl.activeTab} onChange={ctrl.switchTab}
+          tabs={[
+            {id:'sources',label:'Nguồn và phân kênh',icon:PlaySquare},
+            {id:'repurpose',label:'Đảo kênh cũ',icon:Shuffle},
+            {id:'pipeline',label:'Sản xuất và nhật ký',icon:Terminal},
+            {id:'history',label:'Lịch sử',icon:History},
+          ]}/>
         <button
           type="button"
           className={`yt-tab-btn ${ctrl.showCookiePanel ? 'active' : ''}`}
@@ -86,13 +64,6 @@ export default function ToolYouTube() {
             : 'Chưa có Cookie YT'}
         </button>
 
-        <Link
-          to="/edit-studio"
-          className="yt-tab-btn"
-          style={{ textDecoration: 'none', color: '#4f46e5' }}
-        >
-          <Sliders size={14} /> Mở Studio Dạng Edit
-        </Link>
       </div>
 
       {ctrl.showCookiePanel && (
@@ -118,6 +89,7 @@ export default function ToolYouTube() {
       )}
 
       {ctrl.activeTab === 'sources' && <YouTubeSourcesTab ctrl={ctrl} />}
+      {ctrl.activeTab === 'repurpose' && <YouTubeRepurposeTab ctrl={ctrl} />}
       {ctrl.activeTab === 'pipeline' && <YouTubePipelineTab ctrl={ctrl} />}
       {ctrl.activeTab === 'history' && (
         <YouTubeHistoryTab

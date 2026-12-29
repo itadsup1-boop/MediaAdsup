@@ -68,6 +68,17 @@ def sync_channel_assets(id_tiktok: str):
             
         files = [f.get("name") for f in res if isinstance(f, dict) and f.get("name")]
         
+        local_cfg = {}
+        local_cfg_path = os.path.join(channel_dir, "config.json")
+        if os.path.exists(local_cfg_path):
+            try:
+                with open(local_cfg_path, "r", encoding="utf-8") as cf:
+                    loaded = json.load(cf)
+                if isinstance(loaded, dict):
+                    local_cfg = loaded
+            except Exception:
+                local_cfg = {}
+
         for file_name in files:
             if file_name in ["frame_intro.png", "frame_content.png", "frame.png", "logo.png", "config.json"]:
                 local_path = os.path.join(channel_dir, file_name)
@@ -76,6 +87,16 @@ def sync_channel_assets(id_tiktok: str):
                 # render. A new machine (without a local file) still gets the
                 # cloud configuration on first sync.
                 if file_name == "config.json" and os.path.exists(local_path):
+                    continue
+                if file_name == "frame_content.png" and (
+                    local_cfg.get("frame_content_disabled") is True
+                    or local_cfg.get("has_frame_content") is False
+                ):
+                    continue
+                if file_name == "frame_intro.png" and (
+                    local_cfg.get("frame_intro_disabled") is True
+                    or local_cfg.get("has_frame_intro") is False
+                ):
                     continue
                 storage_path = f"{storage_folder}/{file_name}"
                 try:
@@ -88,10 +109,11 @@ def sync_channel_assets(id_tiktok: str):
     except Exception as e:
         print(f"   ⚠️ Lỗi kết nối Supabase Storage để đồng bộ assets: {e}")
 
-def get_channel_config(id_tiktok: str) -> dict:
+def get_channel_config(id_tiktok: str, *, sync_assets: bool = True) -> dict:
     """Đọc cấu hình frame và logo của một kênh cụ thể, có fallback về mặc định."""
     # Đồng bộ từ Supabase Storage trước
-    sync_channel_assets(id_tiktok)
+    if sync_assets:
+        sync_channel_assets(id_tiktok)
     
     channel_dir = os.path.join(CHANNELS_DIR, id_tiktok)
     config_path = os.path.join(channel_dir, "config.json")
@@ -232,7 +254,9 @@ def create_article_video(
         from shared.core.video.editorial_cut import render_editorial_cut
 
         return render_editorial_cut(output_path, beats, [hook_voice_path, script_voice_path],
-                                    photos=image_paths, **editorial_plan)
+                                    photos=image_paths, channel_id=id_tiktok,
+                                    text_settings=get_channel_config(id_tiktok, sync_assets=False),
+                                    **editorial_plan)
 
     # 1. Lấy thông số cấu hình của kênh này
     cfg = get_channel_config(id_tiktok)

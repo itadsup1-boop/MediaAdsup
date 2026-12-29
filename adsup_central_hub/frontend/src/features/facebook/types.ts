@@ -31,14 +31,14 @@ export type FacebookTab =
   | 'voice';
 
 export const FACEBOOK_TABS = [
-  { id: 'pipeline', label: 'Pipeline', icon: Workflow },
-  { id: 'sources', label: 'Nguồn Page', icon: Files },
-  { id: 'groups', label: 'Nguồn Group', icon: UsersRound },
-  { id: 'group-review', label: 'Chờ duyệt Group', icon: ClipboardCheck },
-  { id: 'content', label: 'Chỉ đạo nội dung', icon: Target },
+  { id: 'pipeline', label: 'Sản xuất', icon: Workflow },
+  { id: 'sources', label: 'Trang', icon: Files },
+  { id: 'groups', label: 'Nhóm', icon: UsersRound },
+  { id: 'group-review', label: 'Chờ duyệt', icon: ClipboardCheck },
+  { id: 'content', label: 'Nội dung', icon: Target },
   { id: 'display', label: 'Chữ trên video', icon: Type },
   { id: 'prompt', label: 'Prompt', icon: BrainCircuit },
-  { id: 'voice', label: 'Voice', icon: AudioLines },
+  { id: 'voice', label: 'Giọng đọc', icon: AudioLines },
 ] as const;
 
 export interface PipelineStatus {

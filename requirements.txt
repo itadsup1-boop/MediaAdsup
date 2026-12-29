@@ -35,9 +35,10 @@ gitdb==4.0.12
 GitPython==3.1.46
 google-api-core==2.29.0
 google-api-python-client==2.188.0
-google-auth==2.47.0
+google-auth==2.57.0
 google-auth-httplib2==0.3.0
 google-auth-oauthlib==1.2.4
+google-genai==2.22.0
 googleapis-common-protos==1.72.0
 greenlet==3.3.0
 gspread==6.2.1

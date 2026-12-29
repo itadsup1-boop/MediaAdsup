@@ -1,13 +1,14 @@
-import { CheckCircle2, ExternalLink, RefreshCw, XCircle } from 'lucide-react';
+import { CheckCircle2, ExternalLink, Hash, RefreshCw, XCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import type { ChannelRegisterController } from '../useChannelRegisterController';
 
 type Props = {
   controller: ChannelRegisterController;
   onSelectForEdit: (channelId: string) => void;
+  onOpenHashtags?: (channelId: string) => void;
 };
 
-export default function RegisteredChannelsTab({ controller, onSelectForEdit }: Props) {
+export default function RegisteredChannelsTab({ controller, onSelectForEdit, onOpenHashtags }: Props) {
   const navigate = useNavigate();
   const { registered, loading, reload } = controller;
 
@@ -84,6 +85,15 @@ export default function RegisteredChannelsTab({ controller, onSelectForEdit }: P
                   <div className="ch-action-links">
                     <button type="button" className="ch-link-btn" onClick={() => onSelectForEdit(ch.channel_id)}>
                       Cập nhật đa nguồn
+                    </button>
+                    <button
+                      type="button"
+                      className="ch-link-btn"
+                      onClick={() =>
+                        onOpenHashtags ? onOpenHashtags(ch.channel_id) : navigate('/hashtags')
+                      }
+                    >
+                      <Hash size={12} /> Hashtag ({(ch.hashtags || []).length})
                     </button>
                     <button type="button" className="ch-link-btn" onClick={() => navigate('/tiktok?tab=channels')}>
                       TikTok <ExternalLink size={12} />

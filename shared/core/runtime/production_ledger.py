@@ -18,8 +18,10 @@ from pathlib import Path
 from typing import Any, Mapping
 
 
+from shared.infra.paths import PRODUCTION_LEDGER_LOG, resolve_data_file
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_LEDGER_PATH = PROJECT_ROOT / "data" / "production_ledger.jsonl"
+DEFAULT_LEDGER_PATH = PRODUCTION_LEDGER_LOG
 _LOCK = threading.RLock()
 
 
@@ -52,7 +54,7 @@ def _resolve_active_prompt_state(channel_id: str, data_dir: Path) -> tuple[int, 
 
     pb_version = 0
     pb_enabled = False
-    pb_path = data_dir / "ai_learning_playbooks.json"
+    pb_path = resolve_data_file("learning", "ai_learning_playbooks.json", data_dir=data_dir)
     if pb_path.is_file():
         try:
             raw = json.loads(pb_path.read_text(encoding="utf-8", errors="ignore"))
@@ -69,7 +71,7 @@ def _resolve_active_prompt_state(channel_id: str, data_dir: Path) -> tuple[int, 
             pass
 
     dir_version = 0
-    dir_path = data_dir / "ai_prompt_directives.json"
+    dir_path = resolve_data_file("learning", "ai_prompt_directives.json", data_dir=data_dir)
     if dir_path.is_file():
         try:
             raw_d = json.loads(dir_path.read_text(encoding="utf-8", errors="ignore"))
@@ -516,7 +518,7 @@ def load_historical_candidates_for_channel(
             )
 
     # 3. Fallback: story_fingerprints.json (có title + url + channel_id của cả Bài Báo & FB)
-    fp_path = Path(fingerprints_path) if fingerprints_path else (PROJECT_ROOT / "data" / "story_fingerprints.json")
+    fp_path = Path(fingerprints_path) if fingerprints_path else resolve_data_file("state", "story_fingerprints.json", project_root=PROJECT_ROOT)
     if fp_path.is_file():
         try:
             fp_list = json.loads(fp_path.read_text(encoding="utf-8", errors="replace"))

@@ -57,7 +57,9 @@ def start_daily_self_learning_scheduler():
             time.sleep(150)
             from shared.core.knowledge_harvester import KnowledgeHarvester
 
-            stamp_path = Path(PROJECT_ROOT) / "data" / "knowledge_harvest_last_run.txt"
+            from shared.infra.paths import KNOWLEDGE_HARVEST_LAST_RUN_TXT
+
+            stamp_path = KNOWLEDGE_HARVEST_LAST_RUN_TXT
             while True:
                 try:
                     age_hours = (

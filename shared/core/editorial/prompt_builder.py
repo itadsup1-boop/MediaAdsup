@@ -226,6 +226,7 @@ def get_content_profile(
     # Chính sách thời lượng chung có độ ưu tiên cao nhất để Supabase/profile
     # cũ không tiếp tục yêu cầu video 20-30 hoặc 45-60 giây.
     merged["video_length"] = TARGET_VIDEO_LENGTH
+    merged["_scope_channel_id"] = _clean_channel_id(channel_id)
     return merged
 
 
@@ -549,6 +550,7 @@ def build_channel_instruction(
     )
     return (
         "HỒ SƠ KÊNH BẮT BUỘC\n"
+        f"- Kênh đích: {_clean_channel_id(channel_id)}\n"
         f"- Loại nguồn: {source_type}\n"
         f"{format_content_profile(profile)}\n"
         f"- Tone được chọn cho ngữ cảnh: {contextual_tone}\n"
@@ -709,5 +711,12 @@ def build_prompt(
             "Chỉ trả JSON thuần, không bỏ hoặc đổi tên field:\n"
             + build_output_schema(source_type, assignment)
         )
+    sections.append(
+        "TIÊU ĐỀ MỞ ĐẦU (title_tiktok): Viết 8–16 từ, đủ hiểu khi tắt tiếng. "
+        "Nêu ngay chủ thể, hành động và chi tiết đáng chú ý có trong nguồn. "
+        "Nếu đặt câu hỏi, người xem phải hiểu tình huống trước khi trả lời. "
+        "Không dùng tên cảnh chung chung, giấu chủ thể, hứa hẹn quá mức hoặc bịa số liệu. "
+        "Cảnh đầu phải cho thấy điều tiêu đề nói tới. Lời đọc bổ sung chi tiết mới."
+    )
     sections.append("chỉ được trả về text json")
     return "\n\n".join(section for section in sections if section)

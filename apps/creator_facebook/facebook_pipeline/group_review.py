@@ -217,6 +217,7 @@ def approve_group_review(
         raise ValueError("Video cần kiểm tra lại QA trước khi duyệt.")
     video_path = get_group_review_video_path(client, review_id, review_root)
     scope_dec = evaluate_final_publish_scope(
+        channel_id=payload.get("id_tiktok", ""),
         video_path=str(video_path),
         ocr_text=str(payload.get("ocr_text") or ""),
         transcript=str(payload.get("transcript") or ""),

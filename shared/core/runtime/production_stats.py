@@ -55,7 +55,9 @@ def _file_sig(path: str, today_str: str) -> tuple[Any, ...]:
 
 
 def _parse_article_stats(project_root: str, today_str: str) -> dict[str, Any]:
-    path = os.path.join(project_root, "data", "pipeline_events.jsonl")
+    from shared.infra.paths import resolve_data_file
+
+    path = str(resolve_data_file("logs", "pipeline_events.jsonl", project_root=project_root))
     sig = _file_sig(path, today_str)
     if _ARTICLE_CACHE["sig"] == sig and _ARTICLE_CACHE["data"] is not None:
         return _ARTICLE_CACHE["data"]
@@ -93,7 +95,9 @@ def _parse_article_stats(project_root: str, today_str: str) -> dict[str, Any]:
 
 
 def _parse_tiktok_stats(project_root: str, today_str: str) -> dict[str, Any]:
-    path = os.path.join(project_root, "data", "quality_log.jsonl")
+    from shared.infra.paths import resolve_data_file
+
+    path = str(resolve_data_file("logs", "quality_log.jsonl", project_root=project_root))
     sig = _file_sig(path, today_str)
     if _TIKTOK_CACHE["sig"] == sig and _TIKTOK_CACHE["data"] is not None:
         return _TIKTOK_CACHE["data"]
@@ -284,8 +288,10 @@ def get_live_production_stats(
 ) -> dict[str, Any]:
     """Return full real-time production counts for Today (VN) and All-Time by source and channel."""
     today_str, start_utc = _today_bounds_vn()
-    art = _parse_article_stats(project_root, today_str)
-    tt = _parse_tiktok_stats(project_root, today_str)
+    has_ledger = os.path.isfile(os.path.join(project_root, "data", "logs", "production_ledger.jsonl"))
+    empty = {"today_by_ch": {}, "all_by_ch": {}, "last_ts": ""}
+    art = empty if has_ledger else _parse_article_stats(project_root, today_str)
+    tt = empty if has_ledger else _parse_tiktok_stats(project_root, today_str)
     fb = _fetch_facebook_stats(today_str, start_utc, force=force)
 
     normalized_allowed = (
@@ -294,8 +300,11 @@ def get_live_production_stats(
         else None
     )
 
+    from shared.core.runtime.production_health import snapshot, SOURCES
+    totals, daily, last, health = snapshot(project_root, today_str, normalized_allowed)
     all_channel_ids = list(DEFAULT_CHANNELS)
     for mapping in (
+        totals,
         art["all_by_ch"],
         tt["all_by_ch"],
         fb["page_all_by_ch"],
@@ -354,6 +363,18 @@ def get_live_production_stats(
             }
         )
 
+    # Receipts are the canonical metric whenever a ledger exists. Never add
+    # legacy Supabase/quality counts to the same receipts.
+    for channel in channels:
+        for bucket, mapping in (("today", daily), ("all_time", totals)):
+            counts = channel[bucket]
+            if has_ledger:
+                counts.update({key: mapping[channel["id"]][key] for key in SOURCES})
+            else:
+                counts.update(youtube=0, vnego=0)
+            counts["facebook"] = counts["facebook_page"] + counts["facebook_group"]
+            counts["total"] = sum(counts[key] for key in SOURCES)
+    health["basis"] = "ledger" if has_ledger else "legacy"
     channels.sort(key=lambda c: (-c["all_time"]["total"], c["name"]))
 
     def _sum_bucket(bucket: str) -> dict[str, int]:
@@ -368,12 +389,15 @@ def get_live_production_stats(
             "facebook_page": fbp_sum,
             "facebook_group": fbg_sum,
             "facebook": fb_sum,
-            "total": art_sum + tt_sum + fb_sum,
+            "youtube": sum(c[bucket]["youtube"] for c in channels),
+            "vnego": sum(c[bucket]["vnego"] for c in channels),
+            "total": sum(c[bucket]["total"] for c in channels),
         }
 
     return {
         "updated_at": _vn_now().isoformat(timespec="seconds"),
         "today_date": today_str,
+        "health": health,
         "today": _sum_bucket("today"),
         "all_time": _sum_bucket("all_time"),
         "channels": channels,
@@ -384,6 +408,9 @@ def get_live_production_stats(
             else fb["group_queue"]
         ),
         "last_activity": {
+            **{key: _to_vn_iso(last.get(key, "")) for key in SOURCES},
+            "facebook": _to_vn_iso(max(last.get("facebook_page", ""), last.get("facebook_group", ""))),
+        } if has_ledger else {
             "article": "" if normalized_allowed is not None and not channels else art["last_ts"],
             "tiktok": "" if normalized_allowed is not None and not channels else tt["last_ts"],
             "facebook": "" if normalized_allowed is not None and not channels else fb["last_ts"],

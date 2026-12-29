@@ -108,12 +108,17 @@ class FBNewsPipeline:
                 print("💤 Chưa có nguồn nào. Thêm trên giao diện.")
             return
 
+        from shared.core.runtime.production_health import note_run
         for source in sources:
+            self._run_published = 0
             try:
                 self._process_source(source)
             except Exception as exc:
                 print(f"🔥 Lỗi nguồn {source.get('source_name')}: {exc}")
 
+            finally:
+                note_run("facebook_group" if source.get("source_type") == "group" else "facebook_page",
+                         source.get("source_name", ""), self._run_published, _get_source_target_channel(source))
         print()
         print("═" * 55)
         s = self.stats
@@ -212,6 +217,7 @@ class FBNewsPipeline:
             from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
 
             pre_scope = evaluate_domestic_life_scope(
+                channel_id=target_tiktok_id,
                 title=str(video.get("caption") or video.get("title") or ""),
                 description=str(video.get("description") or ""),
                 url=str(video.get("url") or ""),
@@ -221,6 +227,9 @@ class FBNewsPipeline:
                 verified_story=bool(video.get("verified_story", False)),
             )
             if pre_scope.decision == "REJECT":
+                _append_quality_log("facebook", name, 0, "scope_rejected", pre_scope.reason,
+                                    item_id=video.get("url", ""), channel_id=target_tiktok_id,
+                                    source_type="facebook_group" if source_type == "group" else "facebook_page")
                 print(f"      ⛔ [P0 Phạm vi đời sống - Pre-Download] {pre_scope.reason}")
                 handled_ids.add(video["video_id"])
                 continue
@@ -234,6 +243,8 @@ class FBNewsPipeline:
                     continue
 
             result = self._process_one_video(video, source, rights=rights, record_id=record_id)
+            if result is True:
+                self._run_published = getattr(self, "_run_published", 0) + 1
             if result is True or result == "pending_review":
                 self.stats["completed"] += 1
                 handled_ids.add(video["video_id"])
@@ -378,6 +389,9 @@ class FBNewsPipeline:
                 "failed",
                 stage=failure.stage,
                 item_id=video.get("url", ""),
+                channel_id=_get_source_target_channel(source),
+                source_type={"group": "facebook_group", "page": "facebook_page"}.get(
+                    source.get("source_type"), source.get("source_type") or "facebook_page"),
                 error_code=failure.error_code,
                 retryable=failure.retryable,
                 message=failure.message,
@@ -402,6 +416,14 @@ class FBNewsPipeline:
                     os.remove(cleanup_download_path)
                 except OSError as cleanup_error:
                     print(f"      ⚠️ Không xóa được video nguồn tạm: {cleanup_error}")
+            try:
+                from shared.core.chatgpt_logger import cleanup_chatgpt_temp_artifacts
+
+                cleanup_chatgpt_temp_artifacts()
+            except Exception:
+                pass
+            import gc
+            gc.collect()
 
     # ── Render Delegates (preserved for direct callers & tests) ──
     def _edit_video_with_frame(self, *args, **kwargs):

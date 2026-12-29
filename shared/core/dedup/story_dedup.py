@@ -35,9 +35,11 @@ from typing import Any, Mapping
 
 import numpy as np
 
+from shared.infra.paths import PRODUCTION_JOBS_DIR, STORY_FINGERPRINTS_JSON
+
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-DEFAULT_STORY_STORE_PATH = os.path.join(PROJECT_ROOT, "data", "story_fingerprints.json")
-JOBS_DIR = os.path.join(PROJECT_ROOT, "data", "production_jobs")
+DEFAULT_STORY_STORE_PATH = str(STORY_FINGERPRINTS_JSON)
+JOBS_DIR = str(PRODUCTION_JOBS_DIR)
 
 _STORE_LOCK = threading.RLock()
 VECTOR_DIM = 2048
@@ -149,6 +151,32 @@ _SOURCE_CHANNEL_NOISE_RE = re.compile(
 )
 
 
+_DECIMAL_COMMA_RE = re.compile(r"(\d),(\d)")
+_SYNONYM_COMPILED = re.compile(
+    "|".join(f"(?P<s{i}>{pat})" for i, (pat, _) in enumerate(_SYNONYM_REPLACEMENTS)),
+    re.IGNORECASE,
+)
+_SYNONYM_REPL_BY_GROUP = {f"s{i}": repl for i, (_, repl) in enumerate(_SYNONYM_REPLACEMENTS)}
+_VIET_NUMBER_RE = re.compile(
+    r"\b(" + "|".join(re.escape(w) for w in sorted(_VIET_NUMBER_WORDS, key=len, reverse=True)) + r")\b",
+    re.IGNORECASE,
+)
+_HASHTAG_HANDLE_RE = re.compile(r"[#@][A-Za-z0-9_.\-]+")
+_CAP_PHRASE_RE = re.compile(
+    r"\b([A-ZÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]"
+    r"[a-zA-Z0-9àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ\-]*"
+    r"(?:\s+[A-ZÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]"
+    r"[a-zA-Z0-9àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ\-]*)+)"
+)
+_SINGLE_ENT_RE = re.compile(
+    r"\b([A-Z]{2,}[A-Za-z0-9\-]*|[A-Za-z]{1,6}[\-]?\d+[A-Za-z0-9\-]*|[A-Z][a-z]{3,}(?:-[A-Za-z]+)?)\b"
+)
+_DIGIT_RE = re.compile(r"\d")
+_PREFIX_PUNCT_RE = re.compile(r"[.!?\n|:\"“'‘]\s*$")
+_NUM_PAT_RE = re.compile(r"(?<![A-Za-z0-9_])\d+(?:\.\d+)?(?=$|[^0-9.,]|[.,](?:\s|$))")
+_WORD_TOK_RE = re.compile(r"[\w]+", flags=re.UNICODE)
+
+
 def _strip_accents(text: str) -> str:
     raw = str(text or "").lower().replace("đ", "d")
     decomposed = unicodedata.normalize("NFD", raw)
@@ -157,12 +185,12 @@ def _strip_accents(text: str) -> str:
 
 def _normalize_text_for_matching(text: str) -> str:
     cleaned = str(text or "").strip().lower()
+    if not cleaned:
+        return ""
     # Chuẩn hóa số thập phân kiểu Việt Nam: 1,6 -> 1.6
-    cleaned = re.sub(r"(\d),(\d)", r"\1.\2", cleaned)
-    for pattern, repl in _SYNONYM_REPLACEMENTS:
-        cleaned = re.sub(pattern, repl, cleaned, flags=re.IGNORECASE)
-    for word, digit in _VIET_NUMBER_WORDS.items():
-        cleaned = re.sub(rf"\b{re.escape(word)}\b", digit, cleaned, flags=re.IGNORECASE)
+    cleaned = _DECIMAL_COMMA_RE.sub(r"\1.\2", cleaned)
+    cleaned = _SYNONYM_COMPILED.sub(lambda m: _SYNONYM_REPL_BY_GROUP[m.lastgroup], cleaned)
+    cleaned = _VIET_NUMBER_RE.sub(lambda m: _VIET_NUMBER_WORDS[m.group(1).lower()], cleaned)
     return cleaned
 
 
@@ -174,17 +202,11 @@ def extract_named_entities(title: str, body: str = "") -> set[str]:
     """
     combined_raw = f"{title or ''}. {(body or '')[:800]}"
     # Loại bỏ hashtag (#theanh28, #shorts) & handle (@tenkenh) trước khi trích thực thể
-    combined = re.sub(r"[#@][A-Za-z0-9_.\-]+", " ", combined_raw)
+    combined = _HASHTAG_HANDLE_RE.sub(" ", combined_raw)
     entities: set[str] = set()
 
     # 1. Bắt chuỗi 2-4 từ viết hoa liên tiếp (Tên người, Địa danh, Tổ chức, Thương hiệu)
-    cap_phrases = re.findall(
-        r"\b([A-ZÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]"
-        r"[a-zA-Z0-9àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ\-]*"
-        r"(?:\s+[A-ZÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]"
-        r"[a-zA-Z0-9àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ\-]*)+)",
-        combined,
-    )
+    cap_phrases = _CAP_PHRASE_RE.findall(combined)
     phrase_words_seen: set[str] = set()
     for phrase in cap_phrases:
         words = phrase.strip().split()
@@ -213,10 +235,7 @@ def extract_named_entities(title: str, body: str = "") -> set[str]:
 
     # 2. Bắt từ viết tắt in hoa (BMW, FIFA, UAV, SJC...), mã sản phẩm/model (XL7, SU7, CX-5, XTC-03)
     #    và tên riêng nước ngoài / thương hiệu đứng GIỮA câu (không lấy từ viết hoa đầu câu tiếng Việt!)
-    for m in re.finditer(
-        r"\b([A-Z]{2,}[A-Za-z0-9\-]*|[A-Za-z]{1,6}[\-]?\d+[A-Za-z0-9\-]*|[A-Z][a-z]{3,}(?:-[A-Za-z]+)?)\b",
-        combined,
-    ):
+    for m in _SINGLE_ENT_RE.finditer(combined):
         token = m.group(1)
         low = token.lower()
         if low in _COMMON_SENTENCE_STARTERS or low in _STOPWORDS:
@@ -227,11 +246,11 @@ def extract_named_entities(title: str, body: str = "") -> set[str]:
         if len(norm_tok) < 3 or norm_tok in _GENERIC_ENTITIES or _SOURCE_CHANNEL_NOISE_RE.match(norm_tok):
             continue
         # Bỏ qua từ đơn đã thuộc cụm 2+ từ (tránh tách 'Ninh Bình' -> 'ninh', 'Thái Lan' -> 'lan')
-        is_acronym_or_code = token.isupper() or bool(re.search(r"\d", token))
+        is_acronym_or_code = token.isupper() or bool(_DIGIT_RE.search(token))
         if not is_acronym_or_code:
             # Bỏ qua từ viết hoa ngay đầu chuỗi / sau dấu chấm, dấu gạch đứng, ngoặc kép, hai chấm
             prefix_ctx = combined[max(0, m.start() - 3) : m.start()]
-            if m.start() == 0 or re.search(r"[.!?\n|:\"“'‘]\s*$", prefix_ctx):
+            if m.start() == 0 or _PREFIX_PUNCT_RE.search(prefix_ctx):
                 continue
             if norm_tok in phrase_words_seen:
                 continue
@@ -248,13 +267,12 @@ def extract_key_numbers(title: str, body: str = "") -> set[str]:
     nums: set[str] = set()
     # Mọi con số xuất hiện ngay trên Tiêu đề đều rất quan trọng (VD: "4 chiếc", "2000m2", "1.6 tỷ")
     # Hỗ trợ cả số dính đơn vị đo (2000m2, 500kg, 150km) nhưng không ăn mã chữ-số (XL7, SU7, U17)
-    num_pat = r"(?<![A-Za-z0-9_])\d+(?:\.\d+)?(?=$|[^0-9.,]|[.,](?:\s|$))"
-    for match in re.findall(num_pat, title_norm):
+    for match in _NUM_PAT_RE.findall(title_norm):
         if match not in {"2025", "2026"}:
             nums.add(match)
 
     # Trong phần mở bài, lấy các số >= 2 chữ số hoặc số thập phân (tránh nhiễu số 1, 2)
-    for match in re.findall(num_pat, body_norm):
+    for match in _NUM_PAT_RE.findall(body_norm):
         if match in {"2025", "2026"}:
             continue
         if "." in match or len(match) >= 2:
@@ -269,7 +287,7 @@ def extract_content_tokens(title: str, body: str = "") -> tuple[set[str], set[st
     raw = _normalize_text_for_matching(f"{title or ''} {(body or '')[:600]}")
     tokens = [
         _strip_accents(tok)
-        for tok in re.findall(r"[\w]+", raw, flags=re.UNICODE)
+        for tok in _WORD_TOK_RE.findall(raw)
         if len(tok) >= 2 and tok not in _STOPWORDS and not tok.isdigit()
     ]
     unigrams = {t for t in tokens if len(t) >= 3}
@@ -345,9 +363,57 @@ def vector_cosine_similarity(vec_a: np.ndarray, vec_b: np.ndarray) -> float:
     return max(0.0, min(1.0, dot))
 
 
-def _vector_to_sparse(vec: np.ndarray) -> dict[int, float]:
+def _vector_to_sparse(vec: np.ndarray) -> dict[str, float]:
     nz_indices = np.flatnonzero(np.abs(vec) > 1e-4)
-    return {int(i): round(float(vec[i]), 4) for i in nz_indices}
+    return {str(int(i)): round(float(vec[i]), 4) for i in nz_indices}
+
+
+def _sparse_cosine_similarity(
+    sparse_a: Mapping[Any, Any] | None,
+    sparse_b: Mapping[Any, Any] | None,
+) -> float | None:
+    """Tính nhanh cosine similarity trực tiếp trên 2 dict thưa mà không tạo mảng 2048 float.
+
+    Trả về `None` nếu một trong hai bản ghi không có sparse dict hợp lệ (để fallback sang numpy).
+    """
+    if not (
+        (type(sparse_a) is dict or isinstance(sparse_a, Mapping))
+        and (type(sparse_b) is dict or isinstance(sparse_b, Mapping))
+    ):
+        return None
+    if not sparse_a or not sparse_b:
+        return None
+    # Chuẩn hóa khóa nếu một dict dùng int và dict còn lại dùng str (JSON vs bộ nhớ)
+    a_first = next(iter(sparse_a))
+    b_first = next(iter(sparse_b))
+    if type(a_first) is not type(b_first):
+        norm_a_map = {str(k): float(v) for k, v in sparse_a.items()}
+        norm_b_map = {str(k): float(v) for k, v in sparse_b.items()}
+    else:
+        norm_a_map = sparse_a
+        norm_b_map = sparse_b
+
+    small, large = (norm_a_map, norm_b_map) if len(norm_a_map) <= len(norm_b_map) else (norm_b_map, norm_a_map)
+    dot = 0.0
+    for k, va in small.items():
+        vb = large.get(k)
+        if vb is not None:
+            dot += float(va) * float(vb)
+    if dot <= 0.0:
+        return 0.0
+
+    sq_a = 0.0
+    for v in norm_a_map.values():
+        fv = float(v)
+        sq_a += fv * fv
+    sq_b = 0.0
+    for v in norm_b_map.values():
+        fv = float(v)
+        sq_b += fv * fv
+    denom = math.sqrt(sq_a * sq_b)
+    if denom <= 1e-8:
+        return 0.0
+    return max(0.0, min(1.0, dot / denom))
 
 
 def build_title_vector(
@@ -510,6 +576,8 @@ def compare_story_fingerprints(
     existing_fp: Mapping[str, Any],
     *,
     threshold: float = 0.56,
+    title_vec_sim: float | None = None,
+    content_vec_sim: float | None = None,
 ) -> StoryMatchResult:
     """So sánh 2 hồ sơ sự kiện để xác định có phải cùng 1 vụ việc/bản tin hay không."""
     cand_url = str(candidate_fp.get("url") or "").strip()
@@ -551,15 +619,27 @@ def compare_story_fingerprints(
     big_sim = _jaccard(c_big, e_big)
     title_sim = _jaccard(c_ttok, e_ttok)
 
-    # 1) Độ gần Title Vector (2048 chiều)
-    tvec_c = _reconstruct_title_vector(candidate_fp)
-    tvec_e = _reconstruct_title_vector(existing_fp)
-    title_vec_sim = vector_cosine_similarity(tvec_c, tvec_e)
+    # 1) Độ gần Title Vector (2048 chiều — dùng giá trị đã tính sẵn hoặc tính trực tiếp trên dict thưa)
+    if title_vec_sim is None:
+        title_vec_sim = _sparse_cosine_similarity(
+            candidate_fp.get("title_vector_sparse"),
+            existing_fp.get("title_vector_sparse"),
+        )
+        if title_vec_sim is None:
+            tvec_c = _reconstruct_title_vector(candidate_fp)
+            tvec_e = _reconstruct_title_vector(existing_fp)
+            title_vec_sim = vector_cosine_similarity(tvec_c, tvec_e)
 
     # 2) Độ gần Content Vector (2048 chiều — bao gồm cả nội dung bài báo)
-    vec_c = _reconstruct_vector(candidate_fp)
-    vec_e = _reconstruct_vector(existing_fp)
-    content_vec_sim = vector_cosine_similarity(vec_c, vec_e)
+    if content_vec_sim is None:
+        content_vec_sim = _sparse_cosine_similarity(
+            candidate_fp.get("vector_sparse"),
+            existing_fp.get("vector_sparse"),
+        )
+        if content_vec_sim is None:
+            vec_c = _reconstruct_vector(candidate_fp)
+            vec_e = _reconstruct_vector(existing_fp)
+            content_vec_sim = vector_cosine_similarity(vec_c, vec_e)
 
     # Nếu cả hai bài đều có thực thể đặc thù rõ ràng nhưng KHÔNG chung thực thể đặc thù nào
     # hay độ tương đồng tiêu đề thấp -> khác vụ việc (VD: cháy Ninh Bình vs cháy Bắc Ninh)
@@ -625,6 +705,64 @@ def compare_story_fingerprints(
             reason=reason_str,
         )
     return StoryMatchResult(False, score)
+
+
+class StoryChannelIndex:
+    """Chỉ mục ma trận vector theo kênh giúp đối chiếu trùng sự kiện hàng loạt nhanh bằng BLAS (M @ v)."""
+
+    def __init__(self, existing_fps: list[dict[str, Any]]):
+        # Giữ thứ tự mới nhất trước (khớp với `reversed(existing_fps)`)
+        self._fps: list[dict[str, Any]] = list(reversed(existing_fps))
+        self._created_ats: list[float] = [float(fp.get("created_at") or 0.0) for fp in self._fps]
+        self._urls: list[str] = [str(fp.get("url") or "").strip() for fp in self._fps]
+        self._url_to_indices: dict[str, list[int]] = {}
+        for idx, ex_url in enumerate(self._urls):
+            if ex_url:
+                self._url_to_indices.setdefault(ex_url, []).append(idx)
+        if self._fps:
+            self._title_mat = np.vstack([_reconstruct_title_vector(fp) for fp in self._fps])
+            self._content_mat = np.vstack([_reconstruct_vector(fp) for fp in self._fps])
+        else:
+            self._title_mat = np.zeros((0, VECTOR_DIM), dtype=np.float64)
+            self._content_mat = np.zeros((0, VECTOR_DIM), dtype=np.float64)
+
+    def find_duplicate(
+        self,
+        candidate_fp: Mapping[str, Any],
+        *,
+        threshold: float = 0.56,
+        recurring_daily: bool = False,
+        recurring_cutoff: float = 0.0,
+    ) -> StoryMatchResult | None:
+        if not self._fps:
+            return None
+        cand_url = str(candidate_fp.get("url") or "").strip()
+        tvec = _reconstruct_title_vector(candidate_fp)
+        cvec = _reconstruct_vector(candidate_fp)
+        title_sims = np.clip(self._title_mat @ tvec, 0.0, 1.0)
+        content_sims = np.clip(self._content_mat @ cvec, 0.0, 1.0)
+        # Cận trên toán học của compare_story_fingerprints khi không trùng URL:
+        # linear <= 0.28*c + 0.25*t + 0.47; Chốt A/B/C/D/E đều yêu cầu t >= 0.28 hoặc c >= 0.28.
+        upper_bound = 0.28 * content_sims + 0.25 * title_sims + 0.47
+        maybe_mask = (upper_bound >= (threshold - 1e-3)) | (title_sims >= 0.28) | (content_sims >= 0.28)
+        cand_indices = set(np.flatnonzero(maybe_mask).tolist())
+        if cand_url and cand_url in self._url_to_indices:
+            cand_indices.update(self._url_to_indices[cand_url])
+        for idx in sorted(cand_indices):
+            if recurring_daily:
+                ex_ts = self._created_ats[idx]
+                if ex_ts > 0 and ex_ts < recurring_cutoff:
+                    continue
+            res = compare_story_fingerprints(
+                candidate_fp,
+                self._fps[idx],
+                threshold=threshold,
+                title_vec_sim=float(title_sims[idx]),
+                content_vec_sim=float(content_sims[idx]),
+            )
+            if res.is_duplicate:
+                return res
+        return None
 
 
 def _load_story_store(store_path: str = DEFAULT_STORY_STORE_PATH) -> list[dict[str, Any]]:
@@ -733,14 +871,14 @@ def check_duplicate_story(
         pool.extend(extra_fingerprints)
 
     best_match = StoryMatchResult(False, 0.0)
-    clean_channel = str(channel_id or "").strip().lower()
+    clean_channel = str(channel_id or "").strip().lstrip("@").lower()
     recurring_daily = is_recurring_daily_news(title, body)
     recurring_cutoff = time.time() - RECURRING_DAILY_RETENTION_SECONDS
 
     for existing in reversed(pool):
         if scope == "channel" and clean_channel:
-            ex_ch = str(existing.get("channel_id") or "").strip().lower()
-            if ex_ch and ex_ch != clean_channel:
+            ex_ch = str(existing.get("channel_id") or "").strip().lstrip("@").lower()
+            if ex_ch != clean_channel:
                 continue
         if recurring_daily:
             ex_ts = float(existing.get("created_at") or 0.0)
@@ -805,8 +943,16 @@ def record_processed_story(
     with _STORE_LOCK:
         items = _load_story_store(store_path=store_path)
         clean_url = str(url or "").strip()
+        norm_ch = str(channel_id or "").strip().lstrip("@").lower()
         if clean_url:
-            items = [x for x in items if str(x.get("url") or "").strip() != clean_url]
+            items = [
+                x
+                for x in items
+                if not (
+                    str(x.get("url") or "").strip() == clean_url
+                    and str(x.get("channel_id") or "").strip().lstrip("@").lower() == norm_ch
+                )
+            ]
         items.append(fp)
         _save_story_store(items, store_path=store_path)
 

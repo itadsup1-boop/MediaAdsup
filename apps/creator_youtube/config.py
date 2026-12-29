@@ -340,17 +340,62 @@ def load_youtube_history() -> list[dict[str, Any]]:
         return []
 
 
+def _ledger_has_youtube_video(
+    video_id: str,
+    target_channel: str = "",
+    *,
+    distribution_mode: str = "round_robin",
+    ledger_path: str | None = None,
+) -> bool:
+    """Cross-check unified `production_ledger.jsonl` so history cap (3000 rows) can never cause a duplicate."""
+    vid = str(video_id or "").strip()
+    if not vid:
+        return False
+    ch_lower = str(target_channel or "").strip().lstrip("@").lower()
+    from shared.infra.paths import resolve_data_file
+
+    resolved_ledger = ledger_path or str(
+        resolve_data_file("logs", "production_ledger.jsonl", project_root=PROJECT_ROOT)
+    )
+    if not os.path.exists(resolved_ledger):
+        return False
+    try:
+        with open(resolved_ledger, "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if vid not in line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                rvid = _extract_yt_id_from_url(obj.get("source_url"))
+                if rvid != vid:
+                    continue
+                if distribution_mode == "broadcast" and ch_lower:
+                    rch = str(obj.get("channel_id") or "").strip().lstrip("@").lower()
+                    if rch == ch_lower:
+                        return True
+                else:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def is_youtube_video_processed(
     video_id: str,
     target_channel: str = "",
     *,
     distribution_mode: str = "round_robin",
     history: list[dict[str, Any]] | None = None,
+    ledger_path: str | None = None,
 ) -> bool:
     """Check whether a YouTube Short has already been handled.
 
     - In `round_robin` mode: a video processed for ANY channel counts as done (prevents duplicate content across channels).
-    - In `broadcast` mode: checks the `(video_id, target_channel)` pair so each target channel receives its own render.
+    - In `broadcast` mode: checks the `(video_id, target_channel)` pair so each target channel receives its own render,
+      while strictly blocking any duplicate on the SAME target channel across both `youtube_history.json` and
+      `production_ledger.jsonl`.
     """
     vid = str(video_id or "").strip()
     if not vid:
@@ -370,6 +415,13 @@ def is_youtube_video_processed(
                 return True
         else:
             return True
+    if _ledger_has_youtube_video(
+        vid,
+        ch_lower,
+        distribution_mode=distribution_mode,
+        ledger_path=ledger_path,
+    ):
+        return True
     return False
 
 
@@ -417,7 +469,9 @@ def collect_processed_youtube_video_ids(
             done_channels_by_vid.setdefault(rvid, set()).add(rch)
 
     # Also cross-check unified production_ledger.jsonl for completed YouTube renders
-    resolved_ledger = ledger_path or os.path.join(PROJECT_ROOT, "data", "production_ledger.jsonl")
+    from shared.infra.paths import resolve_data_file
+
+    resolved_ledger = ledger_path or str(resolve_data_file("logs", "production_ledger.jsonl", project_root=PROJECT_ROOT))
     if os.path.exists(resolved_ledger):
         try:
             with open(resolved_ledger, "r", encoding="utf-8", errors="ignore") as fh:
@@ -531,6 +585,7 @@ def claim_youtube_processing_slot(
     use_global_counts: bool = True,
     pid: int | None = None,
     preferred_channel: str = "",
+    ledger_path: str | None = None,
 ) -> tuple[str, list[str], int]:
     """Atomically claim `(video_id, channels)` across parallel YouTube worker processes.
 
@@ -556,13 +611,29 @@ def claim_youtube_processing_slot(
 
         if distribution_mode == "broadcast":
             pending_chs: list[str] = []
+            rr_holder = active_videos.get(vid)
+            rr_holder_other = bool(rr_holder and int(rr_holder.get("pid") or 0) != worker_pid)
+            rr_holder_ch = str((rr_holder or {}).get("channel") or "").strip().lstrip("@").lower()
             for ch in clean_targets:
                 ch_lower = ch.lower()
-                if is_youtube_video_processed(vid, ch, distribution_mode="broadcast", history=history):
+                if is_youtube_video_processed(
+                    vid,
+                    ch,
+                    distribution_mode="broadcast",
+                    history=history,
+                    ledger_path=ledger_path,
+                ):
                     continue
                 lease_key = f"{vid}::{ch_lower}"
                 holder = active_videos.get(lease_key)
                 if holder and int(holder.get("pid") or 0) != worker_pid:
+                    continue
+                if rr_holder_other and (not rr_holder_ch or rr_holder_ch == ch_lower):
+                    continue
+                if any(
+                    str(e.get("video_id") or "").strip() == vid and int(e.get("pid") or 0) != worker_pid
+                    for e in active_channels.get(ch_lower, [])
+                ):
                     continue
                 pending_chs.append(ch)
             if not pending_chs:
@@ -588,10 +659,21 @@ def claim_youtube_processing_slot(
             return "claimed", ordered, cursor
 
         # round_robin / auto_route mode (1 video -> 1 channel)
-        if is_youtube_video_processed(vid, distribution_mode=distribution_mode, history=history):
+        if is_youtube_video_processed(
+            vid,
+            distribution_mode=distribution_mode,
+            history=history,
+            ledger_path=ledger_path,
+        ):
             return "duplicate", [], cursor
         holder = active_videos.get(vid)
         if holder and int(holder.get("pid") or 0) != worker_pid:
+            return "duplicate", [], cursor
+        bc_prefix = f"{vid}::"
+        if any(
+            k.startswith(bc_prefix) and int((v or {}).get("pid") or 0) != worker_pid
+            for k, v in active_videos.items()
+        ):
             return "duplicate", [], cursor
 
         preferred_clean = str(preferred_channel or "").strip().lstrip("@")
@@ -701,7 +783,11 @@ def resolve_available_channels_for_youtube(
         return all_channels
 
     try:
-        users_db = os.environ.get("HUB_USERS_DB_PATH") or os.path.join(PROJECT_ROOT, "data", "hub_users.json")
+        from shared.infra.paths import resolve_data_file
+
+        users_db = os.environ.get("HUB_USERS_DB_PATH") or str(
+            resolve_data_file("auth", "hub_users.json", project_root=PROJECT_ROOT)
+        )
         if not os.path.exists(users_db):
             return all_channels
         with open(users_db, "r", encoding="utf-8") as fh:

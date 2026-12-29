@@ -53,9 +53,10 @@ class TestP0DomesticEverydayLifeScope(unittest.TestCase):
                       "Gia đình Hà Nội du lịch tại Nhật Bản", "Cả nhà ăn sáng ở Paris"):
             with self.subTest(title=title):
                 self.assertEqual(evaluate_final_publish_scope(title=title).decision, "REJECT")
-        for title in ("Hôm nay có gì mới", "Gia đình đi chợ", "Tin mới tại Hà Nội"):
+        for title in ("Clip mới", "Tin hot"):
             self.assertEqual(evaluate_final_publish_scope(title=title).decision, "REVIEW")
-        self.assertTrue(evaluate_final_publish_scope(title="Giá rau tại chợ Hà Nội").passed)
+        for title in ("Giá rau tại chợ Hà Nội", "Gia đình đi chợ mua cá nấu canh chua"):
+            self.assertTrue(evaluate_final_publish_scope(title=title).passed)
 
     def test_extra_fields_do_not_mask_each_other(self):
         for key in ("title_tiktok", "full_voice_over", "hook", "caption", "subtitle_text", "ocr_text"):
@@ -146,6 +147,22 @@ class TestP0DomesticEverydayLifeScope(unittest.TestCase):
             stage="pre_render",
         )
         self.assertEqual(fine.decision, "REJECT", msg=fine.to_dict())
+
+        # Hobby/craft scale model mentioning "quân sự" in transcript -> ALLOW (not real war/politics)
+        craft_model = evaluate_domestic_life_scope(
+            title="Thợ điện lạnh chế mô hình xe tăng, máy xúc nặng hàng trăm kg",
+            transcript="Anh tự hàn khung thép và sơn màu xanh giống xe quân sự để trưng bày tại xưởng.",
+            category="Đời sống",
+            stage="pre_render",
+        )
+        self.assertEqual(craft_model.decision, "ALLOW", msg=craft_model.to_dict())
+
+        # Real military/conflict news MUST still be REJECTED
+        real_military = evaluate_domestic_life_scope(
+            title="Xung đột quân sự leo thang khiến nhiều khu vực bị phong tỏa",
+            stage="pre_render",
+        )
+        self.assertEqual(real_military.decision, "REJECT", msg=real_military.to_dict())
 
     # ------------------------------------------------------------------
     # 2. >= 3 innocent-title cases where blocked content hides in:
@@ -367,13 +384,16 @@ class TestP0DomesticEverydayLifeScope(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_auto_scan_sources_exclude_politics_law_homepage_and_international(self) -> None:
         vnego_cfg = load_vnego_config()
-        self.assertNotIn("discover", vnego_cfg["enabled_categories"])
+        # `discover` is allowed as a short-video discovery feed (every item still filtered by P0),
+        # while international `quoc-te` remains strictly excluded.
+        self.assertIn("discover", vnego_cfg["enabled_categories"])
         self.assertNotIn("quoc-te", vnego_cfg["enabled_categories"])
 
         tt_paths = [path for path, _label in TUOITRE_VIDEO_FEEDS]
         self.assertNotIn("/video/the-gioi.htm", tt_paths)
-        self.assertNotIn("/video/moi-nhat.htm", tt_paths)
-        self.assertNotIn("/video/tin-nong.htm", tt_paths)
+        self.assertIn("/video.htm", tt_paths)
+        self.assertIn("/video/moi-nhat.htm", tt_paths)
+        self.assertIn("/video/tin-nong.htm", tt_paths)
         self.assertIn("/video/doi-thuong.htm", tt_paths)
 
         ks_urls = [s["url"] for s in DEFAULT_KNOWLEDGE_SOURCES]
@@ -382,6 +402,12 @@ class TestP0DomesticEverydayLifeScope(unittest.TestCase):
         self.assertFalse(evaluate_source_category_scope(url="https://vnexpress.net/").passed)
         self.assertFalse(evaluate_source_category_scope(url="https://tuoitre.vn/rss/phap-luat.rss").passed)
         self.assertFalse(evaluate_source_category_scope(url="https://baochinhphu.vn/tin-moi").passed)
+        self.assertTrue(
+            evaluate_source_category_scope(category="discover", label="discover", source_type="vnego").passed
+        )
+        self.assertFalse(
+            evaluate_source_category_scope(category="quoc-te", label="quoc-te", source_type="vnego").passed
+        )
         comm_cat = evaluate_source_category_scope(url="https://facebook.com/groups/123", source_type="group")
         self.assertTrue(comm_cat.community_discovery_only)
 
@@ -624,6 +650,73 @@ class TestP0DomesticEverydayLifeScope(unittest.TestCase):
         self.assertEqual(by_vid["1"]["status"], "ready")
         self.assertEqual(by_vid["2"]["status"], "scope_rejected")
         self.assertEqual(by_vid["3"]["status"], "scope_review")
+
+    def test_incidental_civic_mentions_in_everyday_life_stories_allowed_while_crime_and_policy_blocked(self) -> None:
+        allow_cases = [
+            (
+                "Tài xế xe công nghệ trả lại gần 4,5 tỉ đồng cho một phụ nữ ở Hà Nội chuyển khoản nhầm",
+                "Nam tài xế mang toàn bộ số tiền đến trình báo công an phường để tìm chủ nhân trao trả.",
+                "",
+            ),
+            (
+                "Nữ sinh lớp 11 bơ vơ khi những người thân quanh mình lần lượt qua đời",
+                "Nhiều mạnh thường quân đã đến thăm hỏi em.",
+                "Nhà trường và cộng đồng chung tay hỗ trợ tiền học phí giúp em tiếp tục tới lớp.",
+            ),
+            (
+                "Cháy lớn kèm tiếng nổ tại xưởng gỗ giữa khu dân cư ở TP HCM",
+                "Đám cháy bùng phát dữ dội khiến người dân xung quanh hoảng hốt.",
+                "Lực lượng cảnh sát phòng cháy chữa cháy nhanh chóng có mặt khống chế ngọn lửa.",
+            ),
+            (
+                "Đường nông thôn ở Đồng Tháp vừa đưa vào sử dụng đã sạt lở nghiêm trọng",
+                "Người dân đi lại gặp nhiều khó khăn sau những trận mưa lớn.",
+                "Chính quyền địa phương đã giăng dây cảnh báo để bảo đảm an toàn cho bà con.",
+            ),
+            (
+                "Học sinh Hà Nội tập giữ bình tĩnh trước bẫy 'bắt cóc online'",
+                "Buổi tập huấn kỹ năng có sự hướng dẫn từ cơ quan chức năng giúp các em nhận diện kịch bản xấu.",
+                "",
+            ),
+        ]
+        for title, desc, transcript in allow_cases:
+            with self.subTest(allow=title):
+                dec = evaluate_domestic_life_scope(
+                    title=title,
+                    description=desc,
+                    transcript=transcript,
+                    stage="pre_render",
+                )
+                self.assertEqual(dec.decision, "ALLOW", msg=dec.to_dict())
+
+        # Violent crime, police headlines, and legal/commercial disputes MUST still be halted (REVIEW or REJECT)!
+        must_stop_cases = [
+            (
+                "Nam thanh niên ở Lào Cai giả mua xe máy, dùng dao tấn công người bán",
+                "Công an nhanh chóng truy bắt nghi phạm gây án.",
+                "",
+            ),
+            (
+                "Công an Lào Cai huy động hơn 100 cán bộ, chiến sĩ truy bắt nghi phạm",
+                "Lực lượng chức năng phong tỏa hiện trường.",
+                "",
+            ),
+            (
+                "Dự án bất động sản lớn tại Hưng Yên mở bán giá trăm triệu mỗi mét vuông",
+                "",
+                "Nhiều khách hàng vẫn đang chờ hoàn thiện thủ tục pháp lý của dự án.",
+            ),
+        ]
+        for title, desc, transcript in must_stop_cases:
+            with self.subTest(stop=title):
+                dec = evaluate_domestic_life_scope(
+                    title=title,
+                    description=desc,
+                    transcript=transcript,
+                    stage="pre_render",
+                )
+                self.assertFalse(dec.passed, msg=dec.to_dict())
+                self.assertIn(dec.decision, {"REVIEW", "REJECT"})
 
 
 if __name__ == "__main__":

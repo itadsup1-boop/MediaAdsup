@@ -33,6 +33,7 @@ def select_category_candidates(
     )
 
     cat_scope = evaluate_source_category_scope(
+        channel_id=id_tiktok,
         url=category_url,
         category=str(source.get("category") or ""),
         label=str(source.get("source_name") or ""),
@@ -42,7 +43,7 @@ def select_category_candidates(
         print(f"[KÊNH {id_tiktok}] ⛔ [P0 Chuyên mục tự động] {cat_scope.reason}")
         return [], set(), []
 
-    candidates = cat_crawler.get_latest_article_candidates(category_url, max_links=20)
+    candidates = cat_crawler.get_latest_article_candidates(category_url, max_links=25)
     if not candidates:
         print(f"[KÊNH {id_tiktok}] ⚠️ Không tìm thấy bài báo nào trong danh mục.")
         return [], set(), []
@@ -51,20 +52,45 @@ def select_category_candidates(
     handled_urls: set[str] = set()
     eligible_candidates: list[dict] = []
     normalized_last_article_url = normalize_article_url(last_article_url)
+    seen_batch_urls: set[str] = set()
+    stopped_index: int | None = None
 
-    for candidate in candidates:
+    for idx, candidate in enumerate(candidates):
         link = candidate.get("url", "")
         normalized_link = normalize_article_url(link)
         if normalized_link and normalized_link == normalized_last_article_url:
+            stopped_index = idx
             break
-        if not normalized_link:
+        if not normalized_link or normalized_link in seen_batch_urls:
             continue
+        seen_batch_urls.add(normalized_link)
         batch_urls.append(normalized_link)
         if is_processed_fn(normalized_link):
             print(f"[KÊNH {id_tiktok}] ⏭️ Bỏ qua link đã tồn tại: {normalized_link}")
             handled_urls.add(normalized_link)
             continue
         eligible_candidates.append(candidate)
+
+    # Nếu chưa có bài mới phía trên mốc last_article_url (ví dụ mốc đang dừng ở bài #1
+    # nhưng bên dưới vẫn còn bài chưa làm hoặc vừa mở khóa), tự động quét tiếp phần còn
+    # lại trong trang danh mục để tránh đứng im bỏ sót bài hợp lệ.
+    if not eligible_candidates and stopped_index is not None:
+        backfill_added = 0
+        for candidate in candidates[stopped_index:]:
+            link = candidate.get("url", "")
+            normalized_link = normalize_article_url(link)
+            if not normalized_link or normalized_link in seen_batch_urls:
+                continue
+            seen_batch_urls.add(normalized_link)
+            if is_processed_fn(normalized_link):
+                continue
+            eligible_candidates.append(candidate)
+            backfill_added += 1
+        if backfill_added:
+            print(
+                f"[KÊNH {id_tiktok}] 🔎 Quét bổ sung {backfill_added} bài chưa xử lý "
+                f"phía dưới mốc last_article_url."
+            )
 
     editorial_profile = get_content_profile(id_tiktok)
     ranked_candidates = rank_candidates(
@@ -92,6 +118,7 @@ def select_category_candidates(
 
         # P0 Bullet 2: Filter title + description BEFORE crawling/downloading article media
         pre_scope = evaluate_domestic_life_scope(
+            channel_id=id_tiktok,
             title=cand_title,
             description=cand_summary,
             url=normalized_cand_url,
@@ -193,7 +220,8 @@ def crawl_and_dedup_article(
         "source_url": article_data.get("source_url") or article_url,
         "content_hash": article_data.get("content_hash") or "",
     }
-    if len(source_content) < 200:
+    min_content_chars = 60 if (article_data.get("videos") or article_data.get("video_assets")) else 200
+    if len(source_content) < min_content_chars:
         raise PipelineStageError(
             "selected",
             "ARTICLE_CONTENT_TOO_THIN",
@@ -221,6 +249,7 @@ def crawl_and_dedup_article(
     from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
 
     full_scope = evaluate_domestic_life_scope(
+        channel_id=id_tiktok,
         title=art_title,
         description=str(article_data.get("description") or ""),
         body=art_content,

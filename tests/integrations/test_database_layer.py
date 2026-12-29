@@ -165,6 +165,53 @@ class TestDatabaseLayer(unittest.TestCase):
             self.assertFalse((job_dir / "final.mp4").exists())
             self.assertTrue((job_dir / "job.json").is_file())
 
+    def test_release_production_job_deletes_entire_directory_and_respects_opt_in(self):
+        import os
+        from unittest.mock import patch
+        from shared.database.maintenance import (
+            cleanup_stale_production_jobs,
+            release_production_job,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs_root = Path(tmp)
+            job_dir = jobs_root / "prod_deadbeef1234"
+            (job_dir / "assets").mkdir(parents=True)
+            (job_dir / "job.json").write_text('{"status": "final_ready"}', encoding="utf-8")
+            (job_dir / "source.json").write_text('{"title": "test"}', encoding="utf-8")
+            (job_dir / "assets" / "a.jpg").write_bytes(b"x" * 1024)
+
+            # Reject path traversal
+            bad = release_production_job("../etc", jobs_dir=jobs_root)
+            self.assertFalse(bad["deleted_job"])
+            self.assertEqual(bad.get("skipped"), "invalid_job_id")
+
+            # Opt-in KEEP_PRODUCTION_JOBS=1 preserves JSON and only drops media
+            with patch.dict(os.environ, {"KEEP_PRODUCTION_JOBS": "1"}, clear=False):
+                kept = release_production_job("prod_deadbeef1234", jobs_dir=jobs_root)
+            self.assertFalse(kept["deleted_job"])
+            self.assertTrue((job_dir / "job.json").is_file())
+            self.assertFalse((job_dir / "assets").exists())
+
+            # Default releases entire job directory
+            with patch.dict(os.environ, {"KEEP_PRODUCTION_JOBS": "0"}, clear=False):
+                released = release_production_job("prod_deadbeef1234", jobs_dir=jobs_root)
+            self.assertTrue(released["deleted_job"])
+            self.assertFalse(job_dir.exists())
+
+            # Stale cleanup with delete_job_dirs=True deletes expired folders completely
+            stale_dir = jobs_root / "prod_old123456789"
+            stale_dir.mkdir()
+            (stale_dir / "job.json").write_text('{"status": "imported"}', encoding="utf-8")
+            res = cleanup_stale_production_jobs(
+                jobs_dir=jobs_root,
+                max_age_days_published=0.0,
+                max_age_days_stale=0.0,
+                delete_job_dirs=True,
+            )
+            self.assertEqual(res["deleted_jobs"], 1)
+            self.assertFalse(stale_dir.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

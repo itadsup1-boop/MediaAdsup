@@ -406,6 +406,15 @@ def _normalize_beats(raw: Mapping[str, Any]) -> list[dict[str, Any]]:
             "asset_ids": [_text(v) for v in _list(item.get("asset_ids")) if _text(v)],
             "text_only_allowed": _bool(item.get("text_only_allowed"), False),
         }
+        if "source_range" in item:
+            span = item["source_range"]
+            if isinstance(span, (list, tuple)) and len(span) == 2:
+                beat_dict["source_range"] = [_optional_float(t) for t in span]
+        for key in ("chapter", "stat_label"):
+            if item.get(key):
+                beat_dict[key] = _text(item[key])
+        if "focus_x" in item:
+            beat_dict["focus_x"] = _float(item["focus_x"], 0.5, 0, 1)
         if item.get("required_country"):
             beat_dict["required_country"] = _text(item.get("required_country"))
         if item.get("country_strict") is not None:

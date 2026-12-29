@@ -1,3 +1,4 @@
+import { useToolTab } from '../../components/ui/useToolTab';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { channelsApi } from '../../api/channelsApi';
 import { facebookApi } from '../../api/facebookApi';
@@ -16,7 +17,7 @@ import { useFacebookViaAuth } from './useFacebookViaAuth';
 
 export function useFacebookController() {
   const { isAdmin, user } = useAuth();
-  const [activeTab, setActiveTab] = useState<FacebookTab>('pipeline');
+  const [activeTab, setActiveTab] = useToolTab<FacebookTab>(isAdmin ? ['pipeline','sources','groups','group-review','content','display','prompt','voice'] : ['pipeline','sources','groups','group-review','content','display']);
   const pageLogRef = useRef<HTMLDivElement>(null);
   const groupLogRef = useRef<HTMLDivElement>(null);
 

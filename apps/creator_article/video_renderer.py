@@ -645,7 +645,10 @@ def build_render_plan(
                     "type": "video" if media_type == "video" else "photo",
                     "path": local_path,
                     "motion": vp_hint.get("camera_motion") or _motion_for(beat, is_still=media_type != "video"),
-                    "crop_mode": vp_hint.get("crop_mode") or "cover_9_16_center",
+                    "crop_mode": vp_hint.get("crop_mode") or entry.get("crop_mode") or "cover_9_16_center",
+                    "trim_start": float(plan.get("trim_start") or 0.0),
+                    "source_duration": float(plan.get("source_duration") or entry.get("duration_seconds") or 0.0),
+                    "continuous_video": bool(plan.get("continuous_video") or entry.get("continuous_video")),
                 }
             else:
                 warnings.append(f"Beat {beat_number}: asset {asset_id} không có file local -> typography fallback")
@@ -913,7 +916,20 @@ def _render_segment(
                     resolved_path = candidate_videos[index % len(candidate_videos)]
 
     if resolved_visual_type == "video" and resolved_path and os.path.isfile(resolved_path):
-        args += ["-ss", "0", "-t", f"{duration:.3f}", "-i", resolved_path]
+        trim_start = max(0.0, float(visual.get("trim_start") or 0.0))
+        source_dur = float(visual.get("source_duration") or 0.0)
+        if source_dur <= 0:
+            try:
+                source_dur = float(probe_video(resolved_path).get("duration") or 0.0)
+            except Exception:
+                source_dur = 0.0
+        if source_dur > 0.5 and trim_start >= source_dur - 0.1:
+            trim_start = round(trim_start % source_dur, 3)
+        needs_loop = bool(source_dur > 0 and (trim_start + duration) > (source_dur - 0.05))
+        if needs_loop:
+            args += ["-stream_loop", "-1", "-ss", f"{trim_start:.3f}", "-t", f"{duration:.3f}", "-i", resolved_path]
+        else:
+            args += ["-ss", f"{trim_start:.3f}", "-t", f"{duration:.3f}", "-i", resolved_path]
         video_chain = _video_chain_for_crop(crop_mode, fade_filter)
     elif resolved_visual_type == "photo" and resolved_path and os.path.isfile(resolved_path):
         source = _ensure_clean_still_image(resolved_path)

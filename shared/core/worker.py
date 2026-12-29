@@ -124,6 +124,8 @@ def run_worker_process(account_id: str) -> None:
             os.environ.get("TIKTOK_TOPIC_GATE", "off")
         ).strip().lower() not in {"1", "true", "yes", "on"}
 
+        from shared.core.runtime.production_health import note_run
+        before_count = processed_count
         new_videos_batch, videos_to_process = fetch_and_rank_channel_candidates(
             ctx,
             src_url,
@@ -135,6 +137,7 @@ def run_worker_process(account_id: str) -> None:
             manual_topic_approval,
         )
         if not videos_to_process:
+            note_run("tiktok", src_url, 0, clean_tid)
             continue
 
         def mark_candidate_handled(handled_candidate: dict) -> None:
@@ -317,8 +320,17 @@ def run_worker_process(account_id: str) -> None:
                     )
             finally:
                 ctx.cleanup_temp()
+                try:
+                    from shared.core.chatgpt_logger import cleanup_chatgpt_temp_artifacts
+
+                    cleanup_chatgpt_temp_artifacts()
+                except Exception:
+                    pass
+                import gc
+                gc.collect()
                 time.sleep(5)
 
+        note_run("tiktok", src_url, processed_count - before_count, clean_tid)
         update_channel_checkpoint(
             ctx,
             tiktok_id=tiktok_id,

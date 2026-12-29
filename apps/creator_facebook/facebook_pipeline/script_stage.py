@@ -75,15 +75,20 @@ def download_dedup_and_transcribe_fb(
         return {"status": "duplicate", "dl": dl}
 
     computed_video_sig = None
-    if not source.get("is_telegram_bot") and not video.get("allow_cross_channel_broadcast"):
+    if not source.get("is_telegram_bot"):
+        # Khi đảo kênh / broadcast sang kênh khác, KHÔNG tắt chống trùng mà thu hẹp về phạm vi cùng kênh
+        # (`scope="channel"`) để đảm bảo tuyệt đối không bao giờ đăng trùng 2 video giống nhau trên 1 kênh
+        # (kể cả video trước đó lấy từ TikTok, Facebook, VNE-GO hay link YouTube khác).
+        vid_scope = "channel" if video.get("allow_cross_channel_broadcast") else "global"
         vid_dup, computed_video_sig = check_duplicate_video_vector(
             dl["path"],
             video_url=str(video.get("url") or ""),
             channel_id=get_source_target_channel(source),
+            scope=vid_scope,
         )
         if vid_dup.is_duplicate:
             print(
-                f"      ⏭️ [Chống trùng Video Vector] {vid_dup.reason} "
+                f"      ⏭️ [Chống trùng Video Vector · {vid_scope}] {vid_dup.reason} "
                 f"(trùng với video đã làm: {vid_dup.matched_url}) → Bỏ qua ngay trước khi gửi ChatGPT!"
             )
             return {"status": "duplicate", "dl": dl}
@@ -183,6 +188,7 @@ def analyze_and_validate_fb_script(
     dl["ocr_text"] = ocr_text_val
     is_comm = str(source.get("source_type") or "").strip().lower() in {"group", "facebook_group"}
     pre_render_scope = evaluate_domestic_life_scope(
+        channel_id=target_tiktok_id,
         title=caption,
         description=str(video.get("description") or ""),
         transcript=whisper_transcript,
@@ -317,8 +323,9 @@ def analyze_and_validate_fb_script(
         print(f"      🔧 Đã sửa kịch bản 1 lần: {repair_status}.")
 
     def _check_vector_duplicate() -> bool:
-        if pass_through or source.get("is_telegram_bot") or video.get("allow_cross_channel_broadcast"):
+        if pass_through or source.get("is_telegram_bot"):
             return False
+        story_scope = "channel" if video.get("allow_cross_channel_broadcast") else "global"
         ai_title_for_vec = (
             f"{ai_result.get('title_tiktok') or ''} | {ai_result.get('hook') or ''}"
         ).strip(" |")
@@ -332,10 +339,11 @@ def analyze_and_validate_fb_script(
             body=ai_content_for_vec,
             url=str(video.get("url") or ""),
             channel_id=target_tiktok_id,
+            scope=story_scope,
         )
         if dup_story.is_duplicate:
             dup_reason = (
-                f"Trùng nội dung Vector ({dup_story.reason}) với bài đã làm: "
+                f"Trùng nội dung Vector ({story_scope} · {dup_story.reason}) với bài đã làm: "
                 f"'{dup_story.matched_title[:65]}' ({dup_story.matched_url})"
             )
             print(f"      ⏭️ [Chống trùng Vector FB/TikTok] {dup_reason} → Bỏ qua không làm lại!")
@@ -350,7 +358,7 @@ def analyze_and_validate_fb_script(
         return False
 
     if _check_vector_duplicate():
-        return {"status": "skip"}
+        return {"status": "duplicate" if video.get("allow_cross_channel_broadcast") else "skip"}
 
     hook_fallback_active = False
 

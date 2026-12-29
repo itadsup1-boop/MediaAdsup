@@ -24,7 +24,7 @@ export default function TikTokDashboardTab({ controller }: Props) {
       <article className="tiktok-card">
         <div className="tiktok-card__header">
           <div>
-            <h3><Clock3 size={18} aria-hidden="true" /> Lịch chạy Bot</h3>
+            <h3><Clock3 size={18} aria-hidden="true" /> Lịch chạy tự động</h3>
             <p>Bot tự động chạy vào các mốc giờ bên dưới.</p>
           </div>
         </div>
@@ -53,7 +53,7 @@ export default function TikTokDashboardTab({ controller }: Props) {
           ) : <span className="tiktok-empty-inline">Chưa có lịch chạy.</span>}
         </div>
 
-        {controller.scheduleError && (
+        {controller.scheduleError && controller.scheduleStatus !== 'error' && (
           <p className="tiktok-form-error" role="alert">Lỗi tải lịch: {controller.scheduleError}</p>
         )}
 
@@ -83,7 +83,7 @@ export default function TikTokDashboardTab({ controller }: Props) {
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginLeft: 'auto', marginRight: '16px' }}>
-            <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-muted, #666)' }}>🤖 AI Engine:</span>
+            <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-muted, #666)' }}>Trợ lý AI</span>
             <div style={{ display: 'inline-flex', background: '#f1f5f9', borderRadius: '8px', padding: '3px' }}>
               <button
                 type="button"
@@ -99,7 +99,7 @@ export default function TikTokDashboardTab({ controller }: Props) {
                 style={{ padding: '4px 12px', fontSize: '13px', borderRadius: '6px' }}
                 onClick={() => controller.handleSetAiProvider('gemini')}
               >
-                Gemini (Web)
+                Gemini
               </button>
             </div>
           </div>

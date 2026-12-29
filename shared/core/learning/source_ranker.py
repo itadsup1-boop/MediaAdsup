@@ -44,10 +44,16 @@ def _plain(value: Any) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", text)).strip()
 
 
+_SHORT_DOMAIN_TOKENS = {"xe", "da", "ai", "ev", "f1"}
+
+
 def _tokens(value: Any) -> set[str]:
+    plain = _plain(value)
+    # Chuẩn hóa biến thể viết dính/tách "ô tô" <-> "oto" để khớp hồ sơ kênh xe.
+    plain = re.sub(r"\bo to\b", "oto", plain)
     return {
-        token for token in _plain(value).split()
-        if len(token) > 2 and token not in _STOP_WORDS
+        token for token in plain.split()
+        if (len(token) > 2 or token in _SHORT_DOMAIN_TOKENS) and token not in _STOP_WORDS
     }
 
 
@@ -159,6 +165,7 @@ def score_candidate(
     from shared.core.editorial.domestic_scope import evaluate_domestic_life_scope
 
     scope_dec = evaluate_domestic_life_scope(
+        channel_id=(profile or {}).get("_scope_channel_id") or str((profile or {}).get("channel_name") or "").split(" - ")[0],
         title=str(item.get("title") or item.get("caption") or ""),
         description=str(item.get("description") or item.get("summary") or ""),
         transcript=str(item.get("transcript") or ""),
@@ -232,7 +239,7 @@ def score_candidate(
     if item.get("thumbnail") or item.get("has_image") or item.get("image_count"):
         visual += 3
     if item.get("duration") or item.get("has_video"):
-        visual += 2
+        visual += 7 if normalized_type == "article" and item.get("has_video") else 2
     visual = min(15, visual)
 
     payoff = 3 if text else 1

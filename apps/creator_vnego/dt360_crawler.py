@@ -9,7 +9,7 @@ No headless browser needed: returns exact ISO `distributionDate`, `durationInSec
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 import requests
 
@@ -75,6 +75,7 @@ def crawl_dt360_feed(
     max_items: int = 40,
     max_pages: int = 6,
     page_size: int = 20,
+    is_seen_fn: Callable[[str, str, str], bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch fresh DT360 short videos via Dân Trí REST API with exact date & duration filtering."""
     now_vn = datetime.now(VN_TZ)
@@ -175,6 +176,8 @@ def crawl_dt360_feed(
                 sapo = sapo[len("(Dân trí) -") :].strip()
 
             vid_num = str(video_info.get("id") or aid)
+            if is_seen_fn and is_seen_fn(f"dt360_{vid_num}", f"dt360_{aid}", full_url):
+                continue
             collected.append(
                 {
                     "source_portal": "dantri_dt360",

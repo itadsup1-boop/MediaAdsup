@@ -52,6 +52,7 @@ class PublishVideoHandlers:
         # P0 Mandatory Scope Gate: final check across title, hook, script, audio transcript, OCR, subtitle, description
         meta = dict(cmd.metadata or {})
         scope_dec = evaluate_final_publish_scope(
+            channel_id=cmd.channel_id,
             ai_result=cmd.ai_result,
             title=str(meta.get("title") or ""),
             description=str(meta.get("description") or ""),

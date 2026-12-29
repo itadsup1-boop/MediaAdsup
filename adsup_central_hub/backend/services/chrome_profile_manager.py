@@ -8,6 +8,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -145,7 +146,9 @@ class ChromeProfileManager:
                 allow_clone=False,
             ),
         }
-        self.audit_path = self.project_root / "data" / "chrome_profile_audit.jsonl"
+        from shared.infra.paths import resolve_data_file
+
+        self.audit_path = resolve_data_file("logs", "chrome_profile_audit.jsonl", project_root=self.project_root)
         self._launched: dict[str, subprocess.Popen[Any]] = {}
         self._lock = threading.RLock()
 
@@ -620,14 +623,57 @@ class ChromeProfileManager:
             "--disable-blink-features=AutomationControlled",
             "--disable-session-crashed-bubble",
             "--hide-crash-restore-bubble",
-            spec.login_url,
         ]
-        process = subprocess.Popen(
-            command,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        # Ubuntu 23.10+/24.04 AppArmor restricts unprivileged user namespaces for
+        # Playwright's bundled Chromium (which lacks a system AppArmor profile),
+        # causing immediate SIGTRAP (-5) "No usable sandbox!" without --no-sandbox.
+        if sys.platform.startswith("linux") and "ms-playwright" in str(browser):
+            command.extend(["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"])
+        command.append(spec.login_url)
+
+        import tempfile
+
+        def _spawn_and_verify(cmd: list[str]) -> tuple[subprocess.Popen[Any], int | None, str]:
+            stderr_file = tempfile.TemporaryFile(mode="w+b")
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=stderr_file,
+                    start_new_session=True,
+                )
+                rc = None
+                for _ in range(10):
+                    rc = proc.poll()
+                    if rc is not None:
+                        break
+                    time.sleep(0.1)
+                err_text = ""
+                if rc is not None:
+                    stderr_file.seek(0)
+                    err_text = stderr_file.read(2000).decode("utf-8", errors="replace").strip()
+                return proc, rc, err_text
+            finally:
+                try:
+                    stderr_file.close()
+                except OSError:
+                    pass
+
+        process, exit_code, err_text = _spawn_and_verify(command)
+        if (
+            exit_code is not None
+            and "No usable sandbox" in err_text
+            and "--no-sandbox" not in command
+        ):
+            retry_cmd = [*command[:-1], "--no-sandbox", "--disable-setuid-sandbox", command[-1]]
+            process, exit_code, err_text = _spawn_and_verify(retry_cmd)
+
+        if exit_code is not None:
+            err_lines = [ln.strip() for ln in err_text.splitlines() if ln.strip()]
+            detail = " | ".join(err_lines[-4:]) if err_lines else "không có log lỗi stderr"
+            raise RuntimeError(
+                f"Không mở được trình duyệt (thoát ngay với mã {exit_code}): {detail}"
+            )
         with self._lock:
             self._launched[f"{source_id}:{profile_name}"] = process
         self._audit("open", actor, source_id=source_id, profile=profile_name, pid=process.pid, browser=browser)

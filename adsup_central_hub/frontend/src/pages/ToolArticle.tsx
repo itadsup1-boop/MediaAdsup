@@ -1,5 +1,7 @@
 import { Link } from 'react-router-dom';
-import { PlusCircle } from 'lucide-react';
+import ToolPageHeader from '../components/ui/ToolPageHeader';
+import ToolTabs from '../components/ui/ToolTabs';
+import { PlusCircle, Workflow, FileJson, Monitor, History, Type, Target, Image, BrainCircuit } from 'lucide-react';
 import ImportJsonPanel from '../features/article/components/importJson/ImportJsonPanel';
 import { useAuth } from '../context/AuthContext';
 import { ArticleChromeTab } from '../features/article/components/ArticleChromeTab';
@@ -19,11 +21,10 @@ export default function ToolArticle() {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '10px' }}>
-        <h2 className="page-title" style={{ margin: 0 }}>Tool Video Tin Tức Tự Động</h2>
-        {isAdmin && (
+      <ToolPageHeader title="Bài báo" description="Quản lý nguồn tin và dựng video từ bài viết hoặc JSON." status={
+        isAdmin && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'rgba(255,255,255,0.06)', borderRadius: '8px', padding: '4px 10px' }}>
-            <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-secondary)' }}>🤖 AI Engine:</span>
+            <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-secondary)' }}>Trợ lý AI</span>
             <button
               type="button"
               className={`btn ${ctrl.aiProvider === 'chatgpt' ? 'btn-primary' : 'btn-ghost'}`}
@@ -38,11 +39,11 @@ export default function ToolArticle() {
               style={{ padding: '3px 10px', fontSize: '12px', borderRadius: '6px' }}
               onClick={() => ctrl.handleSetAiProvider('gemini')}
             >
-              Gemini (Web)
+              Gemini
             </button>
           </div>
-        )}
-      </div>
+        )
+      }/>
 
       {!isAdmin && !ctrl.sourcesLoading && ctrl.uniqueChannels.length === 0 && (
         <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', marginBottom: '1rem', padding: '0.85rem 1rem', borderRadius: '10px', color: '#1e40af', fontSize: '0.88rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
@@ -53,19 +54,17 @@ export default function ToolArticle() {
         </div>
       )}
 
-      <div className="tab-headers">
-        <button className={`tab-header ${ctrl.activeTab === 'pipeline' ? 'active' : ''}`} onClick={() => ctrl.setActiveTab('pipeline')}>📰 Pipeline</button>
-        <button className={`tab-header ${ctrl.activeTab === 'import' ? 'active' : ''}`} onClick={() => ctrl.setActiveTab('import')}>📥 Import JSON</button>
-        <button className={`tab-header ${ctrl.activeTab === 'chrome' ? 'active' : ''}`} onClick={() => ctrl.setActiveTab('chrome')}>🌐 Trình duyệt</button>
-        <button className={`tab-header ${ctrl.activeTab === 'history' ? 'active' : ''}`} onClick={() => ctrl.setActiveTab('history')}>🔎 Bài đã làm</button>
-        <button className={`tab-header ${ctrl.activeTab === 'visual' ? 'active' : ''}`} onClick={() => ctrl.setActiveTab('visual')}>🎨 Căn chỉnh Text</button>
-        <button className={`tab-header ${ctrl.activeTab === 'profile' ? 'active' : ''}`} onClick={() => ctrl.setActiveTab('profile')}>🎯 Chỉ đạo nội dung</button>
-        <button className={`tab-header ${ctrl.activeTab === 'assets' ? 'active' : ''}`} onClick={() => ctrl.setActiveTab('assets')}>🖼️ Frame & Logo</button>
-        {isAdmin && (
-          <button className={`tab-header ${ctrl.activeTab === 'prompt' ? 'active' : ''}`} onClick={() => ctrl.setActiveTab('prompt')}>🧠 Prompt</button>
-        )}
-      </div>
-
+      <ToolTabs ariaLabel="Công cụ bài báo" activeTab={ctrl.activeTab} onChange={ctrl.setActiveTab}
+        tabs={[
+          {id:'pipeline',label:'Sản xuất',icon:Workflow},
+          {id:'import',label:'Nhập JSON',icon:FileJson},
+          {id:'history',label:'Lịch sử',icon:History},
+          {id:'profile',label:'Nội dung',icon:Target},
+          {id:'visual',label:'Chữ trên video',icon:Type},
+          {id:'assets',label:'Khung và logo',icon:Image},
+          {id:'chrome',label:'Trình duyệt',icon:Monitor},
+          ...(isAdmin ? [{id:'prompt' as const,label:'Prompt',icon:BrainCircuit}] : []),
+        ]}/>
       <div className="tabs-container">
         {ctrl.activeTab === 'pipeline' && (
           <ArticlePipelineTab

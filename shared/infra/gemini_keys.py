@@ -1,23 +1,4 @@
-"""Multi-key Gemini API credential pool with automatic quota failover & Hermes sync.
 
-Pure-stdlib module (safe for ``shared.infra`` boundary rules).
-
-Features:
-- Discovers multiple Gemini API keys in priority order (``fill_first``):
-  1. ``GEMINI_API_KEYS`` (comma / semicolon / newline separated)
-  2. ``GEMINI_API_KEY``, ``GEMINI_API_KEY_1`` .. ``GEMINI_API_KEY_20``
-  3. ``GOOGLE_API_KEY``, ``GOOGLE_API_KEY_1`` .. ``GOOGLE_API_KEY_20``
-  from ``TiktokNews/.env`` (live-reloaded so running workers immediately pick up
-  newly added keys without restart) and ``os.environ``.
-- Automatically rotates from Key #1 -> Key #2 -> Key #3... when an API call returns
-  HTTP 429 (``RESOURCE_EXHAUSTED`` / quota / rate limit), HTTP 403 (quota / billing /
-  blocked key), or HTTP 400/401 ``API_KEY_INVALID``.
-- Persists per-key cooldown state in ``data/gemini_key_pool_state.json`` across
-  processes so subsequent calls start immediately with the healthy key.
-- Syncs ``GEMINI_API_KEY``, ``GEMINI_API_KEY_2``, ``GEMINI_API_KEY_3``... into
-  Hermes Agent's ``.env`` so Hermes's native ``CredentialPool`` rotates across the
-  exact same keys during the 09:00 daily self-learning cron.
-"""
 
 from __future__ import annotations
 
@@ -36,9 +17,11 @@ from typing import Any, Callable, Mapping, Sequence, TypeVar
 
 T = TypeVar("T")
 
+from shared.infra.paths import GEMINI_KEY_POOL_STATE_JSON
+
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ENV_PATH = _PROJECT_ROOT / ".env"
-DEFAULT_POOL_STATE_PATH = _PROJECT_ROOT / "data" / "gemini_key_pool_state.json"
+DEFAULT_POOL_STATE_PATH = GEMINI_KEY_POOL_STATE_JSON
 
 DEFAULT_HERMES_HOMES: tuple[Path, ...] = (
     Path("/home/giang-adsup/Documents/AI_Assistant/hermes"),

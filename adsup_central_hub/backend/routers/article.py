@@ -316,7 +316,9 @@ def get_article_processed_links(request: Request, limit: int = 300, search: str 
         safe_limit = max(1, min(int(limit or 300), 1000))
         search_text = str(search or "").strip().lower()
         project_root = PROJECT_ROOT
-        fallback_path = os.path.join(project_root, "data", "article_processed_links.json")
+        from shared.infra.paths import resolve_data_file
+
+        fallback_path = str(resolve_data_file("state", "article_processed_links.json", project_root=project_root))
 
         raw_items = []
 

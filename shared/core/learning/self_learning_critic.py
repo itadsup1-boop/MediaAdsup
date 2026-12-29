@@ -44,9 +44,11 @@ from shared.core.metrics_collector import (
 )
 
 
+from shared.infra.paths import AI_LEARNING_PLAYBOOKS_JSON, TOPIC_CLASSIFICATION_CACHE_JSON
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_PLAYBOOKS_PATH = PROJECT_ROOT / "data" / "ai_learning_playbooks.json"
-DEFAULT_TOPIC_CACHE_PATH = PROJECT_ROOT / "data" / "topic_classification_cache.json"
+DEFAULT_PLAYBOOKS_PATH = AI_LEARNING_PLAYBOOKS_JSON
+DEFAULT_TOPIC_CACHE_PATH = TOPIC_CLASSIFICATION_CACHE_JSON
 DEFAULT_MODELS = (
     "gemini-3.5-flash-lite",
     "gemini-3-flash-preview",
@@ -476,6 +478,7 @@ def partition_videos_for_learning(
         # P0 Mandatory Scope Guard: NEVER let Hermes learn topic rules, winning hooks, OR craft patterns
         # from out-of-scope old high-view videos (politics, state agencies, policies, fines, courts, foreign)!
         scope_check = evaluate_domestic_life_scope(
+            channel_id=channel_id,
             title=str(item.get("title") or item.get("title_tiktok") or ""),
             hook=str(item.get("hook") or ""),
             script_voice=str(item.get("script_voice") or ""),
@@ -530,6 +533,7 @@ def _filter_on_topic_videos(
             it
             for it in raw_list
             if evaluate_domestic_life_scope(
+                channel_id=channel_id,
                 title=str(it.get("title") or it.get("title_tiktok") or ""),
                 hook=str(it.get("hook") or ""),
                 script_voice=str(it.get("script_voice") or ""),
@@ -619,7 +623,7 @@ def _channel_identity_guard_text(channel_id: str) -> str:
     """Mô tả định vị chủ đề bắt buộc (P0: CHỈ tin đời sống trong nước) để khóa Critic không bao giờ học lệch phạm vi."""
     guards = {
         "Adsupnews": "CHỈ tin đời sống trong nước Việt Nam gần gũi (gia đình, chợ và bữa cơm, nghề nghiệp, trường lớp, nhà ở, mẹo tiêu dùng, chuyện tử tế, du lịch, ẩm thực; TUYỆT ĐỐI LOẠI chính trị, cơ quan nhà nước, chính sách, pháp luật, xử phạt, vụ án, tin quốc tế).",
-        "adsup_sport": "CHỈ thể thao phong trào và thể thao trong nước (cầu lông, pickleball, chạy bộ, bóng đá Việt Nam; TUYỆT ĐỐI LOẠI tin chính trị, pháp luật, giải quốc tế ngoài Việt Nam).",
+        "adsup_sport": "Thể thao trong nước và quốc tế (cầu lông, pickleball, chạy bộ, bóng đá Việt Nam và quốc tế; TUYỆT ĐỐI LOẠI tin chính trị, pháp luật).",
         "gbn.car.24h": "CHỈ xe gia đình, gara, chi phí bảo dưỡng/nuôi xe, trải nghiệm đi xa trong nước (TUYỆT ĐỐI LOẠI quy định mức phạt, đăng kiểm, thủ tục sang tên, tai nạn nước ngoài).",
         "showbiz124h": "CHỈ văn hóa giải trí Việt Nam, hậu trường phim Việt, nghệ sĩ trong nước (TUYỆT ĐỐI LOẠI phát ngôn chính trị, vụ kiện, điều tra, tin sao nước ngoài).",
         "taichinh24444h": "CHỈ giá chợ, hóa đơn thực tế, chi tiêu gia đình, mẹo tiêu dùng và ngân sách trong nước (TUYỆT ĐỐI LOẠI quy định nhà nước về giá, trợ cấp, thuế, BHXH, chính sách, chính trị).",
@@ -640,7 +644,7 @@ def _sanitize_playbook_lessons(channel_id: str, lessons: list[str]) -> list[str]
             continue
         low = text.lower()
         # P0 Mandatory Scope Guard: never keep Hermes lessons/winning hooks derived from OOS topics
-        if evaluate_domestic_life_scope(title=text, stage="hermes_learning").decision != "ALLOW":
+        if evaluate_domestic_life_scope(channel_id=channel_id, title=text, stage="hermes_learning").decision != "ALLOW":
             continue
         # Chặn hướng dẫn thời lượng sai (VD: "10 giây tiếp theo" gây mâu thuẫn với chuẩn 50-55s)
         if re.search(r"\b(10|12|15)\s*giây\s*tiếp\s*theo\b", low):

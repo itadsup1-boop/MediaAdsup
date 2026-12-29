@@ -11,9 +11,11 @@ from typing import Any, Mapping
 from shared.database.jsonl_store import append_jsonl_rotating
 
 
+from shared.infra.paths import PIPELINE_EVENTS_LOG, QUALITY_LOG
+
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-DEFAULT_QUALITY_LOG_PATH = os.path.join(PROJECT_ROOT, "data", "quality_log.jsonl")
-DEFAULT_PIPELINE_EVENT_LOG_PATH = os.path.join(PROJECT_ROOT, "data", "pipeline_events.jsonl")
+DEFAULT_QUALITY_LOG_PATH = str(QUALITY_LOG)
+DEFAULT_PIPELINE_EVENT_LOG_PATH = str(PIPELINE_EVENTS_LOG)
 _QUALITY_LOG_LOCK = threading.Lock()
 
 

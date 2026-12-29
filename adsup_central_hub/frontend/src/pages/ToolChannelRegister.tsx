@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, Layers, ListChecks, UserPlus } from 'lucide-react';
+import { useState } from 'react';
+import { useToolTab } from '../components/ui/useToolTab';
+import { ArrowLeft, ArrowRight, Hash, Layers, ListChecks, UserPlus } from 'lucide-react';
 import { useChannelRegisterController } from '../features/channels/useChannelRegisterController';
 import type { WizardStepId } from '../features/channels/types';
 import StepIdentityEditorial from '../features/channels/components/StepIdentityEditorial';
@@ -8,6 +8,7 @@ import StepVoiceVisuals from '../features/channels/components/StepVoiceVisuals';
 import StepMultiSources from '../features/channels/components/StepMultiSources';
 import StepReviewAndResult from '../features/channels/components/StepReviewAndResult';
 import RegisteredChannelsTab from '../features/channels/components/RegisteredChannelsTab';
+import ChannelHashtagsTab from '../features/channels/components/ChannelHashtagsTab';
 import '../features/channels/channels.css';
 
 const STEPS: Array<{ id: WizardStepId; num: number; title: string; subtitle: string }> = [
@@ -18,22 +19,9 @@ const STEPS: Array<{ id: WizardStepId; num: number; title: string; subtitle: str
 ];
 
 export default function ToolChannelRegister() {
-  const [searchParams, setSearchParams] = useSearchParams();
-  const initialTab = searchParams.get('tab') === 'list' ? 'list' : 'register';
-  const [activeTab, setActiveTab] = useState<'register' | 'list'>(initialTab);
+  const [activeTab, switchTab] = useToolTab(['register', 'list', 'hashtags'] as const);
+  const [focusHashtagChannel, setFocusHashtagChannel] = useState('');
   const controller = useChannelRegisterController();
-
-  useEffect(() => {
-    const tabParam = searchParams.get('tab');
-    if (tabParam === 'list' || tabParam === 'register') {
-      setActiveTab(tabParam);
-    }
-  }, [searchParams]);
-
-  const switchTab = (next: 'register' | 'list') => {
-    setActiveTab(next);
-    setSearchParams({ tab: next });
-  };
 
   const currentIdx = STEPS.findIndex((s) => s.id === controller.step);
 
@@ -48,15 +36,17 @@ export default function ToolChannelRegister() {
     switchTab('register');
   };
 
+  const handleOpenHashtagsForChannel = (channelId: string) => {
+    setFocusHashtagChannel(channelId);
+    switchTab('hashtags');
+  };
+
   return (
     <section className="ch-page">
       <header className="ch-hero">
         <div>
-          <h1><UserPlus size={22} /> Đăng Ký Kênh Mới (Đa Nguồn)</h1>
-          <p>
-            Khai báo kỹ toàn bộ thông số kênh 1 lần duy nhất (định vị AI, giọng đọc, khung hình, từ khóa phân luồng)
-            và đồng bộ thẳng sang TikTok, Facebook, Bài Báo, Video Nhà Báo. Khi cần tinh chỉnh sâu hơn, vào từng nguồn sửa chi tiết.
-          </p>
+          <h1><UserPlus size={22} /> Quản lý kênh</h1>
+          <p>Thiết lập nội dung, giọng đọc, hình ảnh, hashtag và nguồn cho từng kênh.</p>
         </div>
         <div className="ch-mode-tabs">
           <button
@@ -64,22 +54,35 @@ export default function ToolChannelRegister() {
             className={`ch-mode-tab ${activeTab === 'register' ? 'is-active' : ''}`}
             onClick={() => switchTab('register')}
           >
-            <Layers size={15} /> Khởi tạo kênh mới
+            <Layers size={15} /> Thêm kênh
           </button>
           <button
             type="button"
             className={`ch-mode-tab ${activeTab === 'list' ? 'is-active' : ''}`}
             onClick={() => switchTab('list')}
           >
-            <ListChecks size={15} /> Kênh đã đăng ký ({controller.registered.length})
+            <ListChecks size={15} /> Danh sách kênh ({controller.registered.length})
+          </button>
+          <button
+            type="button"
+            className={`ch-mode-tab ${activeTab === 'hashtags' ? 'is-active' : ''}`}
+            onClick={() => {
+              setFocusHashtagChannel('');
+              switchTab('hashtags');
+            }}
+          >
+            <Hash size={15} /> Quản lý Hashtag
           </button>
         </div>
       </header>
 
-      {activeTab === 'list' ? (
+      {activeTab === 'hashtags' ? (
+        <ChannelHashtagsTab focusChannelId={focusHashtagChannel} />
+      ) : activeTab === 'list' ? (
         <RegisteredChannelsTab
           controller={controller}
           onSelectForEdit={handleSelectExistingForEdit}
+          onOpenHashtags={handleOpenHashtagsForChannel}
         />
       ) : (
         <>

@@ -488,13 +488,13 @@ export default function ToolEditStudio() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.7rem', padding: '0.15rem 0 0.5rem' }}>
       {/* UNIFIED COMPACT STUDIO COMMAND BAR (REPLACES BULKY 2-TIER HEADER) */}
-      <header className="cc-studio-cmdbar" aria-label="Thanh điều khiển Studio Dạng Edit">
+      <header className="cc-studio-cmdbar" aria-label="Thanh điều khiển Studio dựng video">
         <div className="cc-studio-cmdbar__left">
           <div className="cc-studio-brand">
             <span className="cc-studio-brand__icon">
               <Layers size={15} />
             </span>
-            <h1 className="cc-studio-brand__title">Studio Dạng Edit</h1>
+            <h1 className="cc-studio-brand__title">Studio dựng video</h1>
           </div>
 
           <div className="cc-studio-ch-wrap">
